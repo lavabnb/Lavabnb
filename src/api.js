@@ -217,6 +217,9 @@ export async function fetchAll() {
     total: Number(o.total),
     items: (o.order_items || []).map((it) => ({
       itemId: it.item_id,
+      // pezzo creato solo per questo ordine (non è nel listino)
+      customKey: it.item_id ? null : `c${it.id}`,
+      weightKg: it.weight_kg != null ? Number(it.weight_kg) : null,
       name: it.name,
       qty: it.qty,
       price: Number(it.price),
@@ -706,32 +709,43 @@ export async function updateOrderItems(orderId, items) {
   try {
     const { data: oldRows } = await neon
       .from("order_items")
-      .select("item_id, name, qty, price")
+      .select("*")
       .eq("order_id", orderId);
     const oldItems = oldRows || [];
     const keep = items.filter((it) => it.qty > 0);
+    // Il peso si salva solo per i pezzi creati per questo ordine (gli altri lo prendono dal catalogo)
+    const hasCustom = keep.some((it) => !it.itemId) || oldItems.some((r) => r.weight_kg != null);
+    const toRow = (it) => ({
+      order_id: orderId,
+      item_id: it.itemId || null,
+      name: it.name,
+      qty: it.qty,
+      price: it.price,
+      ...(hasCustom ? { weight_kg: it.itemId ? null : it.weightKg ?? null } : {}),
+    });
 
     await neon.from("order_items").delete().eq("order_id", orderId);
     if (keep.length > 0) {
-      await neon.from("order_items").insert(
-        keep.map((it) => ({
-          order_id: orderId,
-          item_id: it.itemId,
-          name: it.name,
-          qty: it.qty,
-          price: it.price,
-        }))
-      );
+      const { error: insErr } = await neon.from("order_items").insert(keep.map(toRow));
+      if (insErr) {
+        // Ripristino i pezzi di prima, così l'ordine non resta vuoto
+        if (oldItems.length > 0) {
+          await neon.from("order_items").insert(oldItems.map(({ id, ...rest }) => rest));
+        }
+        return { ok: false, error: "Non ho potuto salvare i pezzi: " + insErr.message };
+      }
     }
     const total = keep.reduce((s, it) => s + it.qty * it.price, 0);
     await neon.from("orders").update({ total }).eq("id", orderId);
 
-    const oldMap = Object.fromEntries(oldItems.map((it) => [it.item_id, it]));
-    const newMap = Object.fromEntries(keep.map((it) => [it.itemId, it]));
+    const oldKey = (it) => it.item_id ?? `c:${it.name}`;
+    const newKey = (it) => it.itemId ?? `c:${it.name}`;
+    const oldMap = Object.fromEntries(oldItems.map((it) => [oldKey(it), it]));
+    const newMap = Object.fromEntries(keep.map((it) => [newKey(it), it]));
     const diffLines = [];
     const summaryParts = [];
     for (const it of keep) {
-      const old = oldMap[it.itemId];
+      const old = oldMap[newKey(it)];
       if (!old) {
         diffLines.push(`+ aggiunto ${it.qty}× ${it.name}`);
         summaryParts.push(`aggiunto ${it.qty}× ${it.name}`);
@@ -741,7 +755,7 @@ export async function updateOrderItems(orderId, items) {
       }
     }
     for (const old of oldItems) {
-      if (!newMap[old.item_id]) {
+      if (!newMap[oldKey(old)]) {
         diffLines.push(`− rimosso ${old.qty}× ${old.name}`);
         summaryParts.push(`rimosso ${old.qty}× ${old.name}`);
       }
@@ -1115,6 +1129,32 @@ export async function dismissScheduleNotice(orderId, key) {
 
 export async function setOrderNote(orderId, note) {
   await neon.from("orders").update({ note }).eq("id", orderId);
+}
+
+// Annulla un "saldato" premuto per errore: l'ordine torna tra quelli da saldare
+export async function undoPayment(orderId) {
+  try {
+    const clientId = await getOrderClientId(orderId);
+    const { data, error } = await neon
+      .from("orders")
+      .update({ payment_status: "da_pagare" })
+      .eq("id", orderId)
+      .select("id");
+    if (error) return { ok: false, error: "Non ho potuto salvare: " + error.message };
+    if (!data || data.length === 0) {
+      return { ok: false, error: "L'aggiornamento non ha avuto effetto (nessuna riga modificata)." };
+    }
+    if (clientId) {
+      await addNotification(
+        clientId,
+        `Correzione: l'ordine #${orderId} risulta ancora da saldare (il saldo era stato segnato per errore).`
+      );
+    }
+    return { ok: true };
+  } catch (e) {
+    console.error("undoPayment error:", e);
+    return { ok: false, error: "Errore: " + (e.message || String(e)) };
+  }
 }
 
 export async function confirmPayment(orderId) {

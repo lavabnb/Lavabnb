@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef, useLayoutEffect } from "react";
 import {
   Plus,
   ChevronLeft,
@@ -87,6 +87,15 @@ function needsScheduleNotice(order) {
   if (order.status !== "programmato" || !order.deliveryDate) return false;
   if (!scheduleChange(order.preferredSlots, order.deliveryDate, order.deliveryTime)) return false;
   return order.scheduleNoticeDismissed !== scheduleNoticeKey(order);
+}
+// Pezzo del listino -> itemId; pezzo creato solo per un ordine -> customKey
+function itemKey(it) {
+  return it.itemId ?? it.customKey ?? `c:${it.name}`;
+}
+// Peso di un pezzo: quello indicato sul pezzo libero, altrimenti quello del catalogo
+function itemWeight(it, catalog) {
+  if (it.weightKg != null) return it.weightKg;
+  return catalog.find((c) => c.id === it.itemId)?.weightKg || 0;
 }
 function weekdayIT(iso) {
   return new Date(iso + "T00:00:00").toLocaleDateString("it-IT", { weekday: "long" });
@@ -231,7 +240,7 @@ function StatusDot({ status, forClient }) {
 
 function BottomNav({ items, active, onChange }) {
   return (
-    <div className="border-t border-gray-100 px-2 py-3 flex items-center justify-around">
+    <div className="shrink-0 bg-white border-t border-gray-100 px-2 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center justify-around">
       {items.map((it) => (
         <button
           key={it.key}
@@ -1030,7 +1039,7 @@ function ReturnForm({ order, onSubmit, onCancel }) {
         className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-2"
       >
         {order.items.map((it) => (
-          <option key={it.itemId} value={it.name}>
+          <option key={itemKey(it)} value={it.name}>
             {it.name}
           </option>
         ))}
@@ -1238,11 +1247,39 @@ function OrderDetailAdminScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order.id]);
 
-  const setDraftQty = (itemId, newQty) => {
+  const setDraftQty = (key, newQty) => {
     setDraftItems((items) =>
-      items.map((it) => (it.itemId === itemId ? { ...it, qty: Math.max(0, newQty) } : it))
+      items.map((it) => (itemKey(it) === key ? { ...it, qty: Math.max(0, newQty) } : it))
     );
     setDirty(true);
+  };
+  // Pezzo creato solo per questo ordine (non entra nel listino)
+  const [customName, setCustomName] = useState("");
+  const [customPrice, setCustomPrice] = useState("");
+  const [customWeight, setCustomWeight] = useState("");
+  const [customQty, setCustomQty] = useState(1);
+  const [customError, setCustomError] = useState("");
+  const addCustomItem = () => {
+    const name = customName.trim();
+    const price = toNumber(customPrice);
+    const weight = toNumber(customWeight);
+    if (!name) return setCustomError("Scrivi il nome del pezzo.");
+    if (!(price >= 0) || customPrice.trim() === "") return setCustomError("Indica il prezzo per pezzo.");
+    if (!(weight > 0)) return setCustomError("Indica il peso approssimativo (es. 0,5).");
+    if (draftItems.some((d) => d.name.toLowerCase() === name.toLowerCase())) {
+      return setCustomError("C'è già un pezzo con questo nome nell'ordine.");
+    }
+    setDraftItems((items) => [
+      ...items,
+      { itemId: null, customKey: `new-${Date.now()}`, name, qty: Math.max(1, customQty), price, weightKg: weight },
+    ]);
+    setCustomName("");
+    setCustomPrice("");
+    setCustomWeight("");
+    setCustomQty(1);
+    setCustomError("");
+    setDirty(true);
+    setAddingItem(false);
   };
 
   const addDraftItem = (catalogItem) => {
@@ -1254,12 +1291,18 @@ function OrderDetailAdminScreen({
     setAddingItem(false);
   };
 
+  const [itemsError, setItemsError] = useState("");
   const saveItems = async () => {
     setSavingItems(true);
-    await onUpdateItems(order.id, draftItems);
+    setItemsError("");
+    const res = await onUpdateItems(order.id, draftItems);
+    setSavingItems(false);
+    if (res && res.ok === false) {
+      setItemsError(res.error || "Non è stato possibile salvare i pezzi.");
+      return;
+    }
     setDraftItems((items) => items.filter((it) => it.qty > 0));
     setDirty(false);
-    setSavingItems(false);
   };
 
   const draftTotal = draftItems.reduce((s, it) => s + it.qty * it.price, 0);
@@ -1320,23 +1363,30 @@ function OrderDetailAdminScreen({
       <div className="border border-gray-200 rounded-2xl divide-y divide-gray-100 mb-2">
         {draftItems.map((it) => (
           <div
-            key={it.itemId}
+            key={itemKey(it)}
             className={`flex items-center justify-between px-4 py-3 ${it.qty === 0 ? "opacity-40" : ""}`}
           >
             <div className="min-w-0">
               <div className="text-sm font-medium text-gray-900 truncate">{it.name}</div>
-              <div className="text-xs text-gray-400">€{it.price.toFixed(2)}/pezzo</div>
+              <div className="text-xs text-gray-400">
+                €{it.price.toFixed(2)}/pezzo
+                {!it.itemId && (
+                  <span className="ml-1.5 text-[10px] font-semibold text-violet-700 bg-violet-50 border border-violet-200 rounded-full px-1.5 py-px">
+                    solo questo ordine{it.weightKg ? ` • ~${String(it.weightKg).replace(".", ",")} kg` : ""}
+                  </span>
+                )}
+              </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
-                onClick={() => setDraftQty(it.itemId, it.qty - 1)}
+                onClick={() => setDraftQty(itemKey(it), it.qty - 1)}
                 className="w-8 h-8 border border-gray-300 rounded-lg flex items-center justify-center"
               >
                 <Minus size={14} />
               </button>
               <span className="w-6 text-center font-semibold text-sm">{it.qty}</span>
               <button
-                onClick={() => setDraftQty(it.itemId, it.qty + 1)}
+                onClick={() => setDraftQty(itemKey(it), it.qty + 1)}
                 className="w-8 h-8 border border-gray-300 rounded-lg flex items-center justify-center"
               >
                 <Plus size={14} />
@@ -1362,6 +1412,7 @@ function OrderDetailAdminScreen({
         )}
       </div>
 
+      {itemsError && <div className="text-xs text-rose-600 mb-2">{itemsError}</div>}
       {client &&
         (addingItem ? (
           <div className="border border-gray-200 rounded-xl p-3 mb-4">
@@ -1388,6 +1439,57 @@ function OrderDetailAdminScreen({
                 ))}
               </div>
             )}
+            <div className="border-t border-gray-100 pt-3 mt-1 mb-2">
+              <div className="text-xs font-semibold text-gray-500 mb-1">Oppure crea un pezzo nuovo</div>
+              <p className="text-[11px] text-gray-400 mb-2">
+                Resta solo in questo ordine: non viene aggiunto al listino del cliente.
+              </p>
+              <input
+                value={customName}
+                onChange={(e) => setCustomName(e.target.value)}
+                placeholder="Nome (es. Copripiumino a fiori)"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-base sm:text-sm mb-2"
+              />
+              <div className="grid grid-cols-3 gap-2 mb-2">
+                <label className="text-[11px] text-gray-500">
+                  Prezzo €/pz
+                  <input
+                    value={customPrice}
+                    onChange={(e) => setCustomPrice(e.target.value)}
+                    inputMode="decimal"
+                    placeholder="0,00"
+                    className="w-full border border-gray-300 rounded-lg px-2 py-2 text-base sm:text-sm mt-0.5"
+                  />
+                </label>
+                <label className="text-[11px] text-gray-500">
+                  Peso kg/pz
+                  <input
+                    value={customWeight}
+                    onChange={(e) => setCustomWeight(e.target.value)}
+                    inputMode="decimal"
+                    placeholder="0,5"
+                    className="w-full border border-gray-300 rounded-lg px-2 py-2 text-base sm:text-sm mt-0.5"
+                  />
+                </label>
+                <label className="text-[11px] text-gray-500">
+                  Quantità
+                  <input
+                    type="number"
+                    min="1"
+                    value={customQty}
+                    onChange={(e) => setCustomQty(parseInt(e.target.value, 10) || 1)}
+                    className="w-full border border-gray-300 rounded-lg px-2 py-2 text-base sm:text-sm mt-0.5"
+                  />
+                </label>
+              </div>
+              {customError && <div className="text-xs text-rose-600 mb-2">{customError}</div>}
+              <button
+                onClick={addCustomItem}
+                className="w-full bg-gray-900 text-white rounded-lg py-2 text-sm font-semibold"
+              >
+                Aggiungi all'ordine
+              </button>
+            </div>
             <button
               onClick={() => setAddingItem(false)}
               className="text-xs font-semibold text-gray-500"
@@ -2255,7 +2357,145 @@ function ArchivioScreen({ orders, clients, onBack, onOpenDetail }) {
 }
 
 // ================= CALENDARIO =================
+// Vista "Giorno": consegne da fare e fatte in un giorno, senza prezzi (diventerà la vista autista)
+function DeliveryDayView({ orders, clients, onMarkDelivered, onOpenDetail }) {
+  const [day, setDay] = useState(isoToday());
+  const today = isoToday();
+  const clientName = (id) => getClientName(clients, id);
+  const dayOrders = orders
+    .filter((o) => o.deliveryDate === day && (o.status === "programmato" || o.status === "consegnato"))
+    .sort(
+      (a, b) =>
+        (a.status === "consegnato") - (b.status === "consegnato") ||
+        (a.deliveryTime || "").localeCompare(b.deliveryTime || "")
+    );
+  const daFare = dayOrders.filter((o) => o.status === "programmato").length;
+  const fatte = dayOrders.length - daFare;
+  const dayLabel =
+    day === today ? "Oggi" : day === addDaysISO(today, 1) ? "Domani" : day === addDaysISO(today, -1) ? "Ieri" : "";
+  const weekday = weekdayIT(day);
+
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-2 border border-gray-200 rounded-2xl px-2 py-2 mb-3">
+        <button
+          onClick={() => setDay((d) => addDaysISO(d, -1))}
+          aria-label="Giorno precedente"
+          className="w-11 h-11 rounded-xl flex items-center justify-center text-gray-700"
+        >
+          <ChevronLeft size={20} />
+        </button>
+        <div className="text-center min-w-0">
+          <div className="text-lg font-bold text-gray-900 leading-tight">
+            {dayLabel || weekday.charAt(0).toUpperCase() + weekday.slice(1)}
+          </div>
+          <div className="text-xs text-gray-500">
+            {dayLabel ? `${weekday} ` : ""}
+            {formatIT(day)}
+          </div>
+        </div>
+        <button
+          onClick={() => setDay((d) => addDaysISO(d, 1))}
+          aria-label="Giorno successivo"
+          className="w-11 h-11 rounded-xl flex items-center justify-center text-gray-700"
+        >
+          <ChevronRight size={20} />
+        </button>
+      </div>
+      <div className="flex items-center justify-between mb-4 px-1">
+        <span className="text-sm text-gray-600">
+          <b className="text-gray-900">{daFare}</b> da consegnare • <b className="text-emerald-700">{fatte}</b>{" "}
+          {fatte === 1 ? "consegnata" : "consegnate"}
+        </span>
+        {day !== today && (
+          <button
+            onClick={() => setDay(today)}
+            className="text-xs font-semibold text-gray-700 border border-gray-300 rounded-full px-3 py-1"
+          >
+            Torna a oggi
+          </button>
+        )}
+      </div>
+
+      {dayOrders.length === 0 && (
+        <p className="text-gray-400 text-sm py-8 text-center">Nessuna consegna in questo giorno.</p>
+      )}
+      {dayOrders.map((o) => {
+        const done = o.status === "consegnato";
+        const extra = [
+          o.addressFloor && `Piano ${o.addressFloor}`,
+          o.addressUnit && `Int. ${o.addressUnit}`,
+          o.addressIntercom && `Citofono ${o.addressIntercom}`,
+        ].filter(Boolean);
+        const pezzi = o.items.reduce((s, it) => s + it.qty, 0);
+        return (
+          <div
+            key={o.id}
+            className={`border rounded-2xl p-4 mb-3 ${done ? "border-gray-200 opacity-60" : "border-emerald-400"}`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xl font-bold text-gray-900 leading-tight">{o.deliveryTime || "—"}</div>
+                <div className="text-sm font-semibold text-gray-900 truncate">
+                  {o.addressLabel || clientName(o.clientId)}
+                </div>
+                <div className="text-xs text-gray-500">
+                  Ordine #{o.id} • {clientName(o.clientId)}
+                </div>
+              </div>
+              <span
+                className={`text-[11px] font-bold rounded-full px-2 py-1 shrink-0 ${
+                  done ? "bg-gray-100 text-gray-600" : "bg-emerald-50 text-emerald-700"
+                }`}
+              >
+                {done ? "✓ Consegnato" : "Da consegnare"}
+              </span>
+            </div>
+            {o.addressSnapshot && (
+              <a
+                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.addressSnapshot)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="block mt-2 text-sm text-gray-700 underline decoration-gray-300"
+              >
+                {o.addressSnapshot}
+              </a>
+            )}
+            {extra.length > 0 && <div className="text-xs text-gray-500">{extra.join(" • ")}</div>}
+            {o.addressNotes && <div className="text-xs text-gray-500 mt-0.5">Note: {o.addressNotes}</div>}
+            <div className="mt-3 bg-gray-50 rounded-xl px-3 py-2">
+              <div className="text-[11px] font-bold text-gray-400 uppercase mb-1">{pezzi} pezzi</div>
+              {o.items.map((it) => (
+                <div key={itemKey(it)} className="flex justify-between text-sm py-0.5">
+                  <span className="text-gray-700">{it.name}</span>
+                  <span className="font-semibold text-gray-900">×{it.qty}</span>
+                </div>
+              ))}
+            </div>
+            <div className="flex gap-2 mt-3">
+              {!done && (
+                <ConfirmDeliverButton
+                  orderId={o.id}
+                  onConfirm={onMarkDelivered}
+                  className="flex-1 border border-gray-300 rounded-lg py-2 text-sm font-semibold text-gray-800 flex items-center justify-center gap-1.5"
+                />
+              )}
+              <button
+                onClick={() => onOpenDetail(o.id)}
+                className="flex-1 border border-gray-300 rounded-lg py-2 text-sm font-semibold text-gray-800"
+              >
+                Dettagli
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function CalendarioScreen({ orders, clients, onMarkDelivered, onOpenDetail }) {
+  const [view, setView] = useState("giorno");
   const [month, setMonth] = useState(() => {
     const d = new Date();
     d.setDate(1);
@@ -2280,6 +2520,32 @@ function CalendarioScreen({ orders, clients, onMarkDelivered, onOpenDetail }) {
     <div className="px-6 pt-5">
       <ScreenHeader title="Calendario Consegne" subtitle="Organizza le consegne programmate" />
 
+      <div className="flex bg-gray-100 rounded-xl p-1 mb-4">
+        {[
+          ["giorno", "Giorno"],
+          ["calendario", "Calendario"],
+        ].map(([v, label]) => (
+          <button
+            key={v}
+            onClick={() => setView(v)}
+            className={`flex-1 text-sm font-semibold rounded-lg py-1.5 ${
+              view === v ? "bg-white text-gray-900 shadow-sm" : "text-gray-500"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {view === "giorno" ? (
+        <DeliveryDayView
+          orders={orders}
+          clients={clients}
+          onMarkDelivered={onMarkDelivered}
+          onOpenDetail={onOpenDetail}
+        />
+      ) : (
+      <>
       <div className="border border-gray-200 rounded-2xl p-4 mb-5">
         <div className="flex items-center justify-between mb-3">
           <button onClick={() => setMonth((m) => new Date(m.getFullYear(), m.getMonth() - 1, 1))}>
@@ -2361,11 +2627,39 @@ function CalendarioScreen({ orders, clients, onMarkDelivered, onOpenDetail }) {
           </div>
         </div>
       ))}
+      </>
+      )}
     </div>
   );
 }
 
 // ================= STATISTICHE =================
+// Raggruppa una lista di ordini per mese di consegna, con intestazione "Novembre 2026 • 3 ordini • €120,00"
+function OrdersByMonth({ orders, renderOrder, oldestFirst = false, withVat = false }) {
+  const groups = {};
+  orders.forEach((o) => {
+    const k = revenueMonthKey(o) || "senza-data";
+    (groups[k] = groups[k] || []).push(o);
+  });
+  const keys = Object.keys(groups).sort((a, b) => (oldestFirst ? a.localeCompare(b) : b.localeCompare(a)));
+  return keys.map((k) => {
+    const list = groups[k];
+    const tot = list.reduce((s, o) => s + o.total * (withVat && o.paymentMethod === "carta" ? 1.22 : 1), 0);
+    const label = k === "senza-data" ? "Senza data" : `${MONTH_FULL[Number(k.slice(5, 7)) - 1]} ${k.slice(0, 4)}`;
+    return (
+      <div key={k} className="mb-4">
+        <div className="flex items-baseline justify-between gap-2 mb-2 px-1">
+          <span className="text-sm font-bold text-gray-900">{label}</span>
+          <span className="text-xs text-gray-500">
+            {list.length} {list.length === 1 ? "ordine" : "ordini"} • {euro(tot)}
+          </span>
+        </div>
+        {list.map(renderOrder)}
+      </div>
+    );
+  });
+}
+
 function ClientInvoiceScreen({ clientId, clientName, orders, onBack, onOpenDetail, onConfirmPayment }) {
   const sorted = [...orders].sort((a, b) => {
     const da = `${a.deliveryDate}T${a.deliveryTime || "00:00"}`;
@@ -2395,7 +2689,9 @@ function ClientInvoiceScreen({ clientId, clientName, orders, onBack, onOpenDetai
       {sorted.length === 0 && (
         <p className="text-gray-400 text-sm py-8 text-center">Nessun ordine consegnato ancora.</p>
       )}
-      {sorted.map((o) => {
+      <OrdersByMonth
+        orders={sorted}
+        renderOrder={(o) => {
         const saldato = o.paymentStatus === "saldato";
         return (
           <div key={o.id} className="border border-gray-200 rounded-2xl p-4 mb-3">
@@ -2446,16 +2742,115 @@ function ClientInvoiceScreen({ clientId, clientName, orders, onBack, onOpenDetai
             {errorId === o.id && <div className="text-xs text-rose-600 mt-2">{errorMsg}</div>}
           </div>
         );
-      })}
+      }}
+      />
     </div>
   );
 }
 
-function PendingPaymentsScreen({ orders, clients, method, title, subtitle, onBack, onOpenDetail, onConfirmPayment }) {
+function PaidHistoryList({ orders, clients, method, onOpenDetail, onUndoPayment }) {
   const clientName = (id) => getClientName(clients, id);
+  const [query, setQuery] = useState("");
+  const [confirmingId, setConfirmingId] = useState(null);
+  const [errorId, setErrorId] = useState(null);
+  const [errorMsg, setErrorMsg] = useState("");
+  const isCarta = method === "carta";
+  const q = query.trim().toLowerCase();
   const list = orders
-    .filter((o) => o.status === "consegnato" && o.paymentMethod === method && o.paymentStatus !== "saldato")
-    .sort((a, b) => b.id - a.id);
+    .filter((o) => o.status === "consegnato" && o.paymentMethod === method && o.paymentStatus === "saldato")
+    .filter((o) => !q || String(o.id).includes(q) || clientName(o.clientId).toLowerCase().includes(q))
+    .sort((a, b) => (b.deliveryDate || "").localeCompare(a.deliveryDate || "") || b.id - a.id);
+  const totale = list.reduce((s, o) => s + o.total * (isCarta ? 1.22 : 1), 0);
+
+  return (
+    <div>
+      <div className="mb-3">
+        <StatCard value={euro(totale)} label={`Totale incassato (${list.length})`} valueClass="text-emerald-600" />
+      </div>
+      <input
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="Cerca per numero ordine o cliente..."
+        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-3"
+      />
+      {list.length === 0 && <p className="text-gray-400 text-sm py-8 text-center">Nessun saldo registrato.</p>}
+      {list.map((o) => (
+        <div key={o.id} className="border border-gray-200 rounded-2xl p-4 mb-3">
+          <div className="flex items-center justify-between gap-2">
+            <button onClick={() => onOpenDetail(o.id)} className="text-left min-w-0">
+              <div className="font-bold text-gray-900 text-sm truncate">
+                #{o.id} • {clientName(o.clientId)}
+              </div>
+              <div className="text-xs text-gray-400">
+                Consegnato il {formatIT(o.deliveryDate)} • €{(o.total * (isCarta ? 1.22 : 1)).toFixed(2)}
+                {isCarta ? " (IVA incl.)" : ""}
+              </div>
+              <div className="text-[11px] font-semibold text-emerald-600 mt-0.5">✓ Saldato</div>
+            </button>
+            {confirmingId === o.id ? (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-xs text-gray-500">Rimettere da saldare?</span>
+                <button
+                  onClick={async () => {
+                    setErrorId(null);
+                    const res = await onUndoPayment(o.id);
+                    if (res && res.ok === false) {
+                      setErrorId(o.id);
+                      setErrorMsg(res.error);
+                    }
+                    setConfirmingId(null);
+                  }}
+                  className="bg-gray-900 text-white text-xs font-semibold rounded-lg px-2.5 py-1.5"
+                >
+                  Sì
+                </button>
+                <button
+                  onClick={() => setConfirmingId(null)}
+                  className="border border-gray-300 text-xs font-semibold rounded-lg px-2.5 py-1.5 text-gray-700"
+                >
+                  No
+                </button>
+              </div>
+            ) : (
+              onUndoPayment && (
+                <button
+                  onClick={() => setConfirmingId(o.id)}
+                  className="border border-gray-300 rounded-lg px-3 py-1.5 text-xs font-semibold text-gray-800 shrink-0"
+                >
+                  Annulla saldo
+                </button>
+              )
+            )}
+          </div>
+          {errorId === o.id && <div className="text-xs text-rose-600 mt-2">{errorMsg}</div>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function PendingPaymentsScreen({ orders, clients, method, title, subtitle, onBack, onOpenDetail, onConfirmPayment, onUndoPayment }) {
+  const clientName = (id) => getClientName(clients, id);
+  const [showHistory, setShowHistory] = useState(false);
+  const [openClientId, setOpenClientId] = useState(null);
+  const pending = orders.filter(
+    (o) => o.status === "consegnato" && o.paymentMethod === method && o.paymentStatus !== "saldato"
+  );
+  const byDateAsc = (a, b) =>
+    `${a.deliveryDate || ""}T${a.deliveryTime || ""}`.localeCompare(`${b.deliveryDate || ""}T${b.deliveryTime || ""}`) ||
+    a.id - b.id;
+  const list = (openClientId ? pending.filter((o) => o.clientId === openClientId) : pending).sort(byDateAsc);
+  const perClient = {};
+  pending.forEach((o) => {
+    if (!perClient[o.clientId]) perClient[o.clientId] = { count: 0, total: 0, oldest: o.deliveryDate };
+    perClient[o.clientId].count += 1;
+    perClient[o.clientId].total += o.total * (method === "carta" ? 1.22 : 1);
+    if ((o.deliveryDate || "") < (perClient[o.clientId].oldest || "")) perClient[o.clientId].oldest = o.deliveryDate;
+  });
+  useEffect(() => {
+    if (openClientId && !perClient[openClientId]) setOpenClientId(null);
+  });
+  const clientRows = Object.entries(perClient).sort((a, b) => (a[1].oldest || "").localeCompare(b[1].oldest || ""));
   const [confirmingId, setConfirmingId] = useState(null);
   const [errorId, setErrorId] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
@@ -2464,10 +2859,42 @@ function PendingPaymentsScreen({ orders, clients, method, title, subtitle, onBac
 
   return (
     <div className="px-6 pt-5 pb-8">
-      <ScreenHeader title={title} subtitle={subtitle} onBack={onBack} />
+      <ScreenHeader
+        title={openClientId ? clientName(openClientId) : title}
+        subtitle={openClientId ? `${title} • dal più vecchio al più recente` : subtitle}
+        onBack={openClientId ? () => setOpenClientId(null) : onBack}
+      />
+      {!openClientId && (
+      <div className="flex bg-gray-100 rounded-xl p-1 mb-4">
+        {[
+          [false, "In sospeso"],
+          [true, "Cronologia saldi"],
+        ].map(([v, label]) => (
+          <button
+            key={label}
+            onClick={() => setShowHistory(v)}
+            className={`flex-1 text-sm font-semibold rounded-lg py-1.5 ${
+              showHistory === v ? "bg-white text-gray-900 shadow-sm" : "text-gray-500"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      )}
+      {showHistory && !openClientId ? (
+        <PaidHistoryList
+          orders={orders}
+          clients={clients}
+          method={method}
+          onOpenDetail={onOpenDetail}
+          onUndoPayment={onUndoPayment}
+        />
+      ) : (
+      <>
       <div className="mb-5">
         <StatCard
-          value={`€${totale.toFixed(2)}`}
+          value={euro(totale)}
           label={`Totale da incassare (${list.length})`}
           valueClass="text-amber-600"
         />
@@ -2475,7 +2902,31 @@ function PendingPaymentsScreen({ orders, clients, method, title, subtitle, onBac
       {list.length === 0 && (
         <p className="text-gray-400 text-sm py-8 text-center">Niente in sospeso! 🎉</p>
       )}
-      {list.map((o) => {
+      {!openClientId &&
+        clientRows.map(([cid, c]) => (
+          <button
+            key={cid}
+            onClick={() => setOpenClientId(Number(cid))}
+            className="w-full text-left border border-gray-200 rounded-2xl px-4 py-3 mb-3 flex items-center justify-between gap-3"
+          >
+            <div className="min-w-0">
+              <div className="font-bold text-gray-900 text-sm truncate">{clientName(Number(cid))}</div>
+              <div className="text-xs text-gray-400">
+                {c.count} {c.count === 1 ? "ordine" : "ordini"} • il più vecchio del {formatIT(c.oldest)}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-sm font-bold text-amber-600">{euro(c.total)}</span>
+              <ChevronDown size={18} className="text-gray-400 -rotate-90" />
+            </div>
+          </button>
+        ))}
+      {openClientId && (
+      <OrdersByMonth
+        orders={list}
+        oldestFirst
+        withVat={isCarta}
+        renderOrder={(o) => {
         const iva = o.total * 0.22;
         return (
           <div key={o.id} className="border border-gray-200 rounded-2xl p-4 mb-3">
@@ -2533,7 +2984,11 @@ function PendingPaymentsScreen({ orders, clients, method, title, subtitle, onBac
             )}
           </div>
         );
-      })}
+      }}
+      />
+      )}
+      </>
+      )}
     </div>
   );
 }
@@ -2719,7 +3174,343 @@ function ResiScreen({ returns, clients, orders, onBack, onOpenDetail, onApplyCre
   );
 }
 
-function StatisticheScreen({ orders, clients, catalog, returns, onOpenDetail, onConfirmPayment, onApplyCredit, onDeleteReturn }) {
+// ---------- Statistiche: entrate mese per mese ----------
+const MONTH_NAMES = ["Gen", "Feb", "Mar", "Apr", "Mag", "Giu", "Lug", "Ago", "Set", "Ott", "Nov", "Dic"];
+const MONTH_FULL = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
+// Un'entrata appartiene al mese della consegna (se manca, al mese di creazione dell'ordine)
+function revenueMonthKey(o) {
+  return (o.deliveryDate || o.createdDate || "").slice(0, 7); // es. "2026-11"
+}
+function euro(n) {
+  return "€" + Number(n || 0).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function variationLabel(cur, prev) {
+  if (!prev) return cur > 0 ? { text: "nuovo", cls: "text-emerald-600" } : { text: "—", cls: "text-gray-400" };
+  const pct = ((cur - prev) / prev) * 100;
+  return { text: `${pct >= 0 ? "+" : ""}${pct.toFixed(0)}%`, cls: pct >= 0 ? "text-emerald-600" : "text-rose-600" };
+}
+
+function MonthlyRevenueScreen({ orders, clients, onBack }) {
+  const consegnati = orders.filter((o) => o.status === "consegnato" && revenueMonthKey(o));
+  const thisYear = new Date().getFullYear();
+  const currentMonth = new Date().getMonth();
+  const years = Array.from(
+    new Set([thisYear, ...consegnati.map((o) => Number(revenueMonthKey(o).slice(0, 4)))])
+  ).sort((a, b) => b - a);
+  const [year, setYear] = useState(thisYear);
+  const [clientFilter, setClientFilter] = useState("tutti");
+  const [openMonth, setOpenMonth] = useState(null);
+  const clientName = (id) => getClientName(clients, id);
+  const mk = (y, m) => `${y}-${String(m + 1).padStart(2, "0")}`;
+
+  const filtered =
+    clientFilter === "tutti" ? consegnati : consegnati.filter((o) => String(o.clientId) === clientFilter);
+  const sum = (y, m) => filtered.filter((o) => revenueMonthKey(o) === mk(y, m)).reduce((s, o) => s + o.total, 0);
+  const rows = MONTH_NAMES.map((_, m) => ({ m, cur: sum(year, m), prev: sum(year - 1, m) }));
+  const totCur = rows.reduce((s, r) => s + r.cur, 0);
+  const totPrev = rows.reduce((s, r) => s + r.prev, 0);
+  const max = Math.max(1, ...rows.map((r) => Math.max(r.cur, r.prev)));
+  const totVar = variationLabel(totCur, totPrev);
+
+  const clientsInMonth = (m) => {
+    const map = {};
+    filtered.forEach((o) => {
+      const k = revenueMonthKey(o);
+      if (k !== mk(year, m) && k !== mk(year - 1, m)) return;
+      if (!map[o.clientId]) map[o.clientId] = { cur: 0, prev: 0, ordini: 0 };
+      if (k === mk(year, m)) {
+        map[o.clientId].cur += o.total;
+        map[o.clientId].ordini += 1;
+      } else map[o.clientId].prev += o.total;
+    });
+    return Object.entries(map).sort((a, b) => b[1].cur - a[1].cur);
+  };
+
+  const perCliente = {};
+  consegnati.forEach((o) => {
+    const y = Number(revenueMonthKey(o).slice(0, 4));
+    if (y !== year && y !== year - 1) return;
+    if (!perCliente[o.clientId]) perCliente[o.clientId] = { cur: 0, prev: 0, ordini: 0 };
+    if (y === year) {
+      perCliente[o.clientId].cur += o.total;
+      perCliente[o.clientId].ordini += 1;
+    } else perCliente[o.clientId].prev += o.total;
+  });
+  const totAllCur = Object.values(perCliente).reduce((s, c) => s + c.cur, 0);
+  const clienteList = Object.entries(perCliente).sort((a, b) => b[1].cur - a[1].cur);
+
+  return (
+    <div className="px-6 pt-5 pb-8">
+      <ScreenHeader title="Analisi entrate" subtitle="Consegne effettuate, divise per mese" onBack={onBack} />
+
+      <div className="flex gap-2 mb-4">
+        <select
+          value={year}
+          onChange={(e) => {
+            setYear(Number(e.target.value));
+            setOpenMonth(null);
+          }}
+          className="border border-gray-300 rounded-xl px-3 py-2 text-sm bg-white"
+        >
+          {years.map((y) => (
+            <option key={y} value={y}>
+              {y}
+            </option>
+          ))}
+        </select>
+        <select
+          value={clientFilter}
+          onChange={(e) => {
+            setClientFilter(e.target.value);
+            setOpenMonth(null);
+          }}
+          className="flex-1 min-w-0 border border-gray-300 rounded-xl px-3 py-2 text-sm bg-white"
+        >
+          <option value="tutti">Tutti i clienti</option>
+          {clients.map((c) => (
+            <option key={c.id} value={String(c.id)}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 mb-4">
+        <div className="border border-gray-200 rounded-2xl p-4">
+          <div className="text-xs text-gray-500">Totale {year}</div>
+          <div className="text-xl font-bold mt-1 text-emerald-600">{euro(totCur)}</div>
+        </div>
+        <div className="border border-gray-200 rounded-2xl p-4">
+          <div className="text-xs text-gray-500">Totale {year - 1}</div>
+          <div className="text-xl font-bold mt-1 text-gray-900">{euro(totPrev)}</div>
+          <div className={`text-[11px] font-semibold ${totVar.cls}`}>{totVar.text}</div>
+        </div>
+      </div>
+
+      <div className="border border-gray-200 rounded-2xl p-4 mb-4">
+        <div className="flex items-center justify-between mb-3">
+          <div className="font-bold text-gray-900 text-sm">Andamento</div>
+          <div className="flex items-center gap-3 text-[11px] text-gray-500">
+            <span className="flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-gray-300" /> {year - 1}
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" /> {year}
+            </span>
+          </div>
+        </div>
+        <div className="flex items-end gap-1 h-32">
+          {rows.map((r) => (
+            <div key={r.m} className="flex-1 flex flex-col items-center gap-1 h-full justify-end">
+              <div className="w-full flex items-end gap-px flex-1">
+                <div
+                  className="flex-1 bg-gray-300 rounded-t-sm"
+                  style={{ height: `${(r.prev / max) * 100}%` }}
+                  title={`${MONTH_FULL[r.m]} ${year - 1}: ${euro(r.prev)}`}
+                />
+                <div
+                  className="flex-1 bg-emerald-500 rounded-t-sm"
+                  style={{ height: `${(r.cur / max) * 100}%` }}
+                  title={`${MONTH_FULL[r.m]} ${year}: ${euro(r.cur)}`}
+                />
+              </div>
+              <div className="text-[9px] text-gray-400">{MONTH_NAMES[r.m]}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="border border-gray-200 rounded-2xl mb-4 overflow-hidden">
+        <div className="grid grid-cols-[1fr_auto_auto_3rem] gap-2 px-3 py-2 text-[11px] font-bold text-gray-400 uppercase border-b border-gray-100">
+          <span>Mese</span>
+          <span className="text-right">{year}</span>
+          <span className="text-right">{year - 1}</span>
+          <span className="text-right">Var.</span>
+        </div>
+        {rows.map((r) => {
+          const v = variationLabel(r.cur, r.prev);
+          const isOpen = openMonth === r.m;
+          const empty = r.cur === 0 && r.prev === 0;
+          const future = year === thisYear && r.m > currentMonth;
+          return (
+            <div key={r.m} className="border-b border-gray-50 last:border-b-0">
+              <button
+                onClick={() => !empty && setOpenMonth(isOpen ? null : r.m)}
+                className={`w-full grid grid-cols-[1fr_auto_auto_3rem] gap-2 px-3 py-2.5 text-sm text-left ${
+                  future ? "opacity-40" : ""
+                }`}
+              >
+                <span className="font-medium text-gray-800 flex items-center gap-1 min-w-0">
+                  <ChevronDown
+                    size={13}
+                    className={`shrink-0 text-gray-400 transition-transform ${isOpen ? "" : "-rotate-90"} ${
+                      empty ? "invisible" : ""
+                    }`}
+                  />
+                  {MONTH_FULL[r.m]}
+                </span>
+                <span className="text-right font-semibold text-gray-900">{euro(r.cur)}</span>
+                <span className="text-right text-gray-500">{euro(r.prev)}</span>
+                <span className={`text-right text-xs font-semibold ${v.cls}`}>{v.text}</span>
+              </button>
+              {isOpen && (
+                <div className="bg-gray-50 px-4 py-2">
+                  {clientsInMonth(r.m).map(([cid, c]) => (
+                    <div key={cid} className="flex items-center justify-between py-1.5 text-sm gap-2">
+                      <div className="min-w-0">
+                        <div className="text-gray-800 truncate">{clientName(Number(cid))}</div>
+                        <div className="text-[11px] text-gray-400">
+                          {c.ordini} {c.ordini === 1 ? "ordine" : "ordini"}
+                          {r.cur > 0 && ` • ${((c.cur / r.cur) * 100).toFixed(0)}% del mese`}
+                          {` • ${year - 1}: ${euro(c.prev)}`}
+                        </div>
+                      </div>
+                      <span className="font-semibold text-gray-900 shrink-0">{euro(c.cur)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {clientFilter === "tutti" && (
+        <div className="border border-gray-200 rounded-2xl p-4">
+          <div className="font-bold text-gray-900 text-sm mb-2">Entrate per cliente nel {year}</div>
+          {clienteList.length === 0 && <p className="text-gray-400 text-sm">Nessuna consegna in questo periodo.</p>}
+          {clienteList.map(([cid, c]) => {
+            const v = variationLabel(c.cur, c.prev);
+            const pct = totAllCur > 0 ? (c.cur / totAllCur) * 100 : 0;
+            return (
+              <button
+                key={cid}
+                onClick={() => setClientFilter(String(cid))}
+                className="w-full text-left py-2 border-b border-gray-50 last:border-b-0"
+              >
+                <div className="flex items-center justify-between text-sm gap-2">
+                  <span className="text-gray-800 truncate">{clientName(Number(cid))}</span>
+                  <span className="font-semibold text-gray-900 shrink-0">{euro(c.cur)}</span>
+                </div>
+                <div className="mt-1 h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                  <div className="h-full bg-emerald-500" style={{ width: `${pct}%` }} />
+                </div>
+                <div className="flex items-center justify-between text-[11px] mt-0.5 gap-2">
+                  <span className="text-gray-400">
+                    {pct.toFixed(0)}% del totale • {c.ordini} ordini • {year - 1}: {euro(c.prev)}
+                  </span>
+                  <span className={`font-semibold shrink-0 ${v.cls}`}>{v.text}</span>
+                </div>
+              </button>
+            );
+          })}
+          <p className="text-[11px] text-gray-400 mt-2">Tocca un cliente per vedere i suoi mesi.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Da dove arrivano i numeri principali delle statistiche (solo anno in corso)
+function StatBreakdownScreen({ kind, orders, clients, catalog, onBack, onOpenClient }) {
+  const year = new Date().getFullYear();
+  const weightOf = (itemId) => catalog.find((c) => c.id === itemId)?.weightKg || 0;
+  const yearOrders = orders.filter(
+    (o) => o.status === "consegnato" && revenueMonthKey(o).slice(0, 4) === String(year)
+  );
+  const valueOf = (o) => {
+    if (kind === "consegne") return 1;
+    if (kind === "entrate") return o.total;
+    if (kind === "kg") return o.items.reduce((s, it) => s + it.qty * itemWeight(it, catalog), 0);
+    return o.items.reduce((s, it) => s + it.qty, 0);
+  };
+  const fmt = (v) =>
+    kind === "entrate" ? euro(v) : kind === "kg" ? `${v.toFixed(1)} kg` : kind === "pezzi" ? `${v} pz` : `${v}`;
+  const titles = {
+    consegne: "Consegne totali",
+    entrate: "Entrate totali",
+    kg: "Kg lavorati",
+    pezzi: "Pezzi lavorati",
+  };
+  const total = yearOrders.reduce((s, o) => s + valueOf(o), 0);
+
+  const perClient = {};
+  const perMonth = Array(12).fill(0);
+  const perType = {};
+  yearOrders.forEach((o) => {
+    const v = valueOf(o);
+    perClient[o.clientId] = (perClient[o.clientId] || 0) + v;
+    perMonth[Number(revenueMonthKey(o).slice(5, 7)) - 1] += v;
+    o.items.forEach((it) => {
+      const tv = kind === "kg" ? it.qty * itemWeight(it, catalog) : kind === "pezzi" ? it.qty : kind === "entrate" ? it.qty * it.price : 0;
+      if (tv) perType[it.name] = (perType[it.name] || 0) + tv;
+    });
+  });
+  const clientRows = Object.entries(perClient).sort((a, b) => b[1] - a[1]);
+  const typeRows = Object.entries(perType).sort((a, b) => b[1] - a[1]);
+  const lastMonth = new Date().getMonth();
+
+  const Bars = ({ rows, onPick }) => {
+    const max = Math.max(1, ...rows.map((r) => r[1]));
+    return rows.map(([label, v, key]) => (
+      <button
+        key={key ?? label}
+        onClick={onPick ? () => onPick(key ?? label) : undefined}
+        className={`w-full text-left py-1.5 ${onPick ? "" : "cursor-default"}`}
+      >
+        <div className="flex items-center justify-between text-sm gap-2">
+          <span className="text-gray-700 truncate">{label}</span>
+          <span className="font-semibold text-gray-900 shrink-0">
+            {fmt(v)}
+            {total > 0 && <span className="text-gray-400 font-normal"> • {((v / total) * 100).toFixed(0)}%</span>}
+          </span>
+        </div>
+        <div className="mt-1 h-1.5 bg-gray-100 rounded-full overflow-hidden">
+          <div className="h-full bg-emerald-500" style={{ width: `${(v / max) * 100}%` }} />
+        </div>
+      </button>
+    ));
+  };
+
+  return (
+    <div className="px-6 pt-5 pb-8">
+      <ScreenHeader title={titles[kind]} subtitle={`Consegne effettuate nel ${year}`} onBack={onBack} />
+      <div className="border border-gray-200 rounded-2xl p-4 mb-4">
+        <div className="text-xs text-gray-500">Totale {year}</div>
+        <div className="text-2xl font-bold mt-1 text-gray-900">{fmt(kind === "kg" ? total : Math.round(total * 100) / 100)}</div>
+        <div className="text-xs text-gray-400">
+          da {yearOrders.length} {yearOrders.length === 1 ? "consegna" : "consegne"}
+        </div>
+      </div>
+
+      <div className="border border-gray-200 rounded-2xl p-4 mb-4">
+        <div className="font-bold text-gray-900 text-sm mb-1">Per cliente</div>
+        {clientRows.length === 0 && <p className="text-gray-400 text-sm">Nessuna consegna quest'anno.</p>}
+        <Bars
+          rows={clientRows.map(([cid, v]) => [getClientName(clients, Number(cid)), v, Number(cid)])}
+          onPick={onOpenClient}
+        />
+        {clientRows.length > 0 && (
+          <p className="text-[11px] text-gray-400 mt-1">Tocca un cliente per vedere i suoi ordini.</p>
+        )}
+      </div>
+
+      <div className="border border-gray-200 rounded-2xl p-4 mb-4">
+        <div className="font-bold text-gray-900 text-sm mb-1">Per mese</div>
+        <Bars rows={perMonth.slice(0, lastMonth + 1).map((v, m) => [MONTH_FULL[m], v, m]).reverse()} />
+      </div>
+
+      {typeRows.length > 0 && (
+        <div className="border border-gray-200 rounded-2xl p-4">
+          <div className="font-bold text-gray-900 text-sm mb-1">Per tipologia di capo</div>
+          <Bars rows={typeRows} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StatisticheScreen({ orders, clients, catalog, returns, onOpenDetail, onConfirmPayment, onUndoPayment, onApplyCredit, onDeleteReturn }) {
   const weightOf = (itemId) => catalog.find((c) => c.id === itemId)?.weightKg || 0;
   const clientName = (id) => getClientName(clients, id);
   const consegnati = orders.filter((o) => o.status === "consegnato");
@@ -2733,7 +3524,7 @@ function StatisticheScreen({ orders, clients, catalog, returns, onOpenDetail, on
 
   consegnati.forEach((o) => {
     o.items.forEach((it) => {
-      totaleKg += it.qty * weightOf(it.itemId);
+      totaleKg += it.qty * itemWeight(it, catalog);
       totalePezzi += it.qty;
       perTipo[it.name] = (perTipo[it.name] || 0) + it.qty;
     });
@@ -2748,7 +3539,7 @@ function StatisticheScreen({ orders, clients, catalog, returns, onOpenDetail, on
     }
     o.items.forEach((it) => {
       perCliente[cName].pezzi += it.qty;
-      perCliente[cName].kg += it.qty * weightOf(it.itemId);
+      perCliente[cName].kg += it.qty * itemWeight(it, catalog);
     });
   });
 
@@ -2777,6 +3568,17 @@ function StatisticheScreen({ orders, clients, catalog, returns, onOpenDetail, on
   const [viewingSaldare, setViewingSaldare] = useState(false);
   const [viewingResi, setViewingResi] = useState(false);
   const [viewingOrphans, setViewingOrphans] = useState(false);
+  const [viewingMonthly, setViewingMonthly] = useState(false);
+  const [viewingBreakdown, setViewingBreakdown] = useState(null);
+  // I quattro numeri principali: solo consegne dell'anno in corso
+  const annoCorrente = new Date().getFullYear();
+  const consegnatiAnno = consegnati.filter((o) => revenueMonthKey(o).slice(0, 4) === String(annoCorrente));
+  const anno = {
+    consegne: consegnatiAnno.length,
+    entrate: consegnatiAnno.reduce((s, o) => s + o.total, 0),
+    kg: consegnatiAnno.reduce((s, o) => s + o.items.reduce((t, it) => t + it.qty * itemWeight(it, catalog), 0), 0),
+    pezzi: consegnatiAnno.reduce((s, o) => s + o.items.reduce((t, it) => t + it.qty, 0), 0),
+  };
   const resiDaApplicare = (returns || []).filter((r) => !r.applied).length;
   const daSaldareContantiGlobale = orders.filter(
     (o) => o.status === "consegnato" && o.paymentMethod === "contanti" && o.paymentStatus !== "saldato"
@@ -2806,6 +3608,7 @@ function StatisticheScreen({ orders, clients, catalog, returns, onOpenDetail, on
         onBack={() => setViewingFatturare(false)}
         onOpenDetail={onOpenDetail}
         onConfirmPayment={onConfirmPayment}
+        onUndoPayment={onUndoPayment}
       />
     );
   }
@@ -2821,6 +3624,7 @@ function StatisticheScreen({ orders, clients, catalog, returns, onOpenDetail, on
         onBack={() => setViewingSaldare(false)}
         onOpenDetail={onOpenDetail}
         onConfirmPayment={onConfirmPayment}
+        onUndoPayment={onUndoPayment}
       />
     );
   }
@@ -2836,6 +3640,10 @@ function StatisticheScreen({ orders, clients, catalog, returns, onOpenDetail, on
         onApplyCredit={onApplyCredit}
       />
     );
+  }
+
+  if (viewingMonthly) {
+    return <MonthlyRevenueScreen orders={orders} clients={clients} onBack={() => setViewingMonthly(false)} />;
   }
 
   if (viewingOrphans) {
@@ -2859,6 +3667,19 @@ function StatisticheScreen({ orders, clients, catalog, returns, onOpenDetail, on
         onBack={() => setViewingClientId(null)}
         onOpenDetail={onOpenDetail}
         onConfirmPayment={onConfirmPayment}
+      />
+    );
+  }
+
+  if (viewingBreakdown) {
+    return (
+      <StatBreakdownScreen
+        kind={viewingBreakdown}
+        orders={orders}
+        clients={clients}
+        catalog={catalog}
+        onBack={() => setViewingBreakdown(null)}
+        onOpenClient={setViewingClientId}
       />
     );
   }
@@ -2937,15 +3758,43 @@ function StatisticheScreen({ orders, clients, catalog, returns, onOpenDetail, on
       </div>
 
       <div className="grid grid-cols-2 gap-3 mb-5">
-        <StatCard value={totaleConsegne} label="Consegne totali" />
         <StatCard
-          value={`€${totaleEntrate.toFixed(2)}`}
-          label="Entrate totali"
-          valueClass="text-emerald-600"
+          value={anno.consegne}
+          label={`Consegne ${annoCorrente}`}
+          onClick={() => setViewingBreakdown("consegne")}
+          icon={<ChevronDown size={14} className="text-gray-400 -rotate-90" />}
         />
-        <StatCard value={`${totaleKg.toFixed(1)} kg`} label="Kg lavorati" />
-        <StatCard value={totalePezzi} label="Pezzi lavorati" />
+        <StatCard
+          value={euro(anno.entrate)}
+          label={`Entrate ${annoCorrente}`}
+          valueClass="text-emerald-600"
+          onClick={() => setViewingBreakdown("entrate")}
+          icon={<ChevronDown size={14} className="text-gray-400 -rotate-90" />}
+        />
+        <StatCard
+          value={`${anno.kg.toFixed(1)} kg`}
+          label={`Kg lavorati ${annoCorrente}`}
+          onClick={() => setViewingBreakdown("kg")}
+          icon={<ChevronDown size={14} className="text-gray-400 -rotate-90" />}
+        />
+        <StatCard
+          value={anno.pezzi}
+          label={`Pezzi lavorati ${annoCorrente}`}
+          onClick={() => setViewingBreakdown("pezzi")}
+          icon={<ChevronDown size={14} className="text-gray-400 -rotate-90" />}
+        />
       </div>
+
+      <button
+        onClick={() => setViewingMonthly(true)}
+        className="w-full border border-emerald-200 rounded-2xl p-4 mb-5 text-left flex items-center justify-between"
+      >
+        <div>
+          <div className="text-sm font-bold text-gray-900">Analisi entrate</div>
+          <div className="text-xs text-gray-500 mt-0.5">Confronto con l'anno precedente e divisione per cliente</div>
+        </div>
+        <ChevronDown size={18} className="text-emerald-600 -rotate-90" />
+      </button>
 
       <div className="border border-gray-200 rounded-2xl p-5 mb-5">
         <div className="font-bold text-gray-900 mb-3">Pezzi per tipologia</div>
@@ -3033,8 +3882,26 @@ function StatisticheScreen({ orders, clients, catalog, returns, onOpenDetail, on
 function LavanderiaView({ data, actions }) {
   const [nav, setNav] = useState("dashboard");
   const [clientDetailId, setClientDetailId] = useState(null);
-  const [detailOrderId, setDetailOrderId] = useState(null);
+  const [detailOrderId, setDetailOrderIdRaw] = useState(null);
   const [creatingOrder, setCreatingOrder] = useState(false);
+  // Ricorda dove eri nella pagina da cui apri un ordine, per tornarci uguale
+  const contentScrollRef = useRef(null);
+  const savedScroll = useRef(0);
+  const restoreScroll = useRef(false);
+  const setDetailOrderId = (id) => {
+    if (id && contentScrollRef.current) savedScroll.current = contentScrollRef.current.scrollTop;
+    setDetailOrderIdRaw(id);
+  };
+  const closeDetail = () => {
+    restoreScroll.current = true;
+    setDetailOrderIdRaw(null);
+  };
+  useLayoutEffect(() => {
+    if (!detailOrderId && restoreScroll.current && contentScrollRef.current) {
+      contentScrollRef.current.scrollTop = savedScroll.current;
+      restoreScroll.current = false;
+    }
+  }, [detailOrderId]);
 
   const navItems = [
     { key: "dashboard", label: "Dashboard", icon: <Home size={18} /> },
@@ -3067,54 +3934,6 @@ function LavanderiaView({ data, actions }) {
           active={nav}
           onChange={(k) => {
             setCreatingOrder(false);
-            setNav(k);
-            setClientDetailId(null);
-          }}
-        />
-      </div>
-    );
-  }
-
-  if (detailOrderId) {
-    const order = data.orders.find((o) => o.id === detailOrderId);
-    const orderClient = data.clients.find((c) => c.id === order.clientId);
-    const clientName = orderClient?.name || "—";
-    return (
-      <div className="flex flex-col h-full">
-        <div className="flex-1 overflow-y-auto">
-          <OrderDetailAdminScreen
-            order={order}
-            clientName={clientName}
-            client={orderClient}
-            catalog={data.catalog}
-            returns={data.returns}
-            onBack={() => setDetailOrderId(null)}
-            onUpdateItems={actions.updateOrderItems}
-            onSetNote={actions.setOrderNote}
-            onMarkReady={(id) => actions.markReady(id)}
-            onSchedule={actions.scheduleOrder}
-            onMarkDelivered={actions.markDelivered}
-            onUnschedule={(id) => {
-              actions.unscheduleOrder(id);
-              setDetailOrderId(null);
-            }}
-            onDelete={async (id) => {
-              const res = await actions.deleteOrder(id);
-              if (res && res.ok) setDetailOrderId(null);
-              return res;
-            }}
-            onSendMessage={actions.sendOrderMessage}
-            onCreateReturn={actions.createReturn}
-            onUpdateReturn={actions.updateReturn}
-            onApplyCredit={actions.applyReturnsToOrder}
-            onConfirmPayment={actions.confirmPayment}
-          />
-        </div>
-        <BottomNav
-          items={navItems}
-          active={nav}
-          onChange={(k) => {
-            setDetailOrderId(null);
             setNav(k);
             setClientDetailId(null);
           }}
@@ -3208,6 +4027,7 @@ function LavanderiaView({ data, actions }) {
         returns={data.returns}
         onOpenDetail={setDetailOrderId}
         onConfirmPayment={actions.confirmPayment}
+        onUndoPayment={actions.undoPayment}
         onApplyCredit={actions.applyReturnsToOrder}
         onDeleteReturn={actions.deleteReturn}
       />
@@ -3216,13 +4036,53 @@ function LavanderiaView({ data, actions }) {
     content = <BiancheriaRfidScreen clients={data.clients} orders={data.orders} />;
   }
 
+  // Il dettaglio ordine si apre "sopra" la pagina corrente: la pagina sotto resta com'era
+  // (es. Statistiche > cliente), così "indietro" riporta esattamente lì.
+  const order = detailOrderId ? data.orders.find((o) => o.id === detailOrderId) : null;
+  const orderClient = order ? data.clients.find((c) => c.id === order.clientId) : null;
+  const clientName = orderClient?.name || "—";
+
   return (
     <div className="flex flex-col h-full">
-      <div className="flex-1 overflow-y-auto">{content}</div>
+      <div ref={contentScrollRef} className={`flex-1 overflow-y-auto ${order ? "hidden" : ""}`}>
+        {content}
+      </div>
+      {order && (
+        <div className="flex-1 overflow-y-auto">
+          <OrderDetailAdminScreen
+            order={order}
+            clientName={clientName}
+            client={orderClient}
+            catalog={data.catalog}
+            returns={data.returns}
+            onBack={closeDetail}
+            onUpdateItems={actions.updateOrderItems}
+            onSetNote={actions.setOrderNote}
+            onMarkReady={(id) => actions.markReady(id)}
+            onSchedule={actions.scheduleOrder}
+            onMarkDelivered={actions.markDelivered}
+            onUnschedule={(id) => {
+              actions.unscheduleOrder(id);
+              closeDetail();
+            }}
+            onDelete={async (id) => {
+              const res = await actions.deleteOrder(id);
+              if (res && res.ok) closeDetail();
+              return res;
+            }}
+            onSendMessage={actions.sendOrderMessage}
+            onCreateReturn={actions.createReturn}
+            onUpdateReturn={actions.updateReturn}
+            onApplyCredit={actions.applyReturnsToOrder}
+            onConfirmPayment={actions.confirmPayment}
+          />
+        </div>
+      )}
       <BottomNav
         items={navItems}
         active={nav}
         onChange={(k) => {
+          setDetailOrderIdRaw(null);
           setNav(k);
           setClientDetailId(null);
         }}
@@ -3468,7 +4328,7 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
             </div>
             <p className="text-xs text-gray-400 mb-3">Facoltativo — indica quantità e motivo.</p>
             {lastOrder.items.map((it) => (
-              <div key={it.itemId} className="flex items-center justify-between py-1.5 text-sm">
+              <div key={itemKey(it)} className="flex items-center justify-between py-1.5 text-sm">
                 <span className="text-gray-700">{it.name}</span>
                 <div className="flex items-center gap-2">
                   <button
@@ -4072,7 +4932,7 @@ function ClienteOrderCard({
         {showItems && (
           <div className="px-3 pb-2 divide-y divide-gray-50">
             {order.items.map((it) => (
-              <div key={it.itemId} className="flex items-center justify-between py-1.5 text-sm">
+              <div key={itemKey(it)} className="flex items-center justify-between py-1.5 text-sm">
                 <span className="text-gray-700">{it.name}</span>
                 <span className="font-semibold text-gray-900">×{it.qty}</span>
               </div>
@@ -5324,6 +6184,82 @@ function WaitingActivationScreen({ clientName, onLogout }) {
 }
 
 // ================= VISTA CLIENTE (root) =================
+// Riepilogo del cliente: consegne e spese dell'anno in corso, mese per mese
+function ClientYearDashboard({ client, orders, onOpenOrder }) {
+  const year = new Date().getFullYear();
+  const lastMonth = new Date().getMonth();
+  const withVat = (o) => o.total * (o.paymentMethod === "carta" ? 1.22 : 1);
+  const delivered = orders.filter(
+    (o) => o.status === "consegnato" && revenueMonthKey(o).slice(0, 4) === String(year)
+  );
+  const inCorso = orders.filter((o) => o.status !== "consegnato").length;
+  const spesa = delivered.reduce((s, o) => s + withVat(o), 0);
+  const pezzi = delivered.reduce((s, o) => s + o.items.reduce((t, it) => t + it.qty, 0), 0);
+  const perMonth = Array(12).fill(0);
+  delivered.forEach((o) => {
+    perMonth[Number(revenueMonthKey(o).slice(5, 7)) - 1] += withVat(o);
+  });
+  const max = Math.max(1, ...perMonth);
+  const hasVat = delivered.some((o) => o.paymentMethod === "carta");
+  const sorted = [...delivered].sort((a, b) =>
+    `${b.deliveryDate}T${b.deliveryTime || ""}`.localeCompare(`${a.deliveryDate}T${a.deliveryTime || ""}`)
+  );
+
+  return (
+    <div className="px-6 pt-5 pb-8">
+      <ScreenHeader title="Riepilogo" subtitle={`I tuoi ordini consegnati nel ${year}`} />
+
+      <div className="grid grid-cols-2 gap-3 mb-3">
+        <div className="border border-gray-200 rounded-2xl p-4">
+          <div className="text-xs text-gray-500">Spesa {year}</div>
+          <div className="text-xl font-bold mt-1 text-gray-900">{euro(spesa)}</div>
+          {hasVat && <div className="text-[11px] text-gray-400">IVA inclusa</div>}
+        </div>
+        <div className="border border-gray-200 rounded-2xl p-4">
+          <div className="text-xs text-gray-500">Consegne {year}</div>
+          <div className="text-xl font-bold mt-1 text-gray-900">{delivered.length}</div>
+          <div className="text-[11px] text-gray-400">{pezzi} pezzi lavati</div>
+        </div>
+      </div>
+      {inCorso > 0 && (
+        <p className="text-xs text-gray-500 mb-4">
+          Hai anche {inCorso} {inCorso === 1 ? "ordine in corso" : "ordini in corso"}, che verranno contati alla consegna.
+        </p>
+      )}
+
+      <div className="border border-gray-200 rounded-2xl p-4 mb-5">
+        <div className="font-bold text-gray-900 text-sm mb-3">Spesa mese per mese</div>
+        <div className="flex items-end gap-1 h-28">
+          {perMonth.map((v, m) => (
+            <div key={m} className="flex-1 flex flex-col items-center gap-1 h-full justify-end">
+              <div className="w-full flex items-end flex-1">
+                <div
+                  className={`w-full rounded-t-sm ${m > lastMonth ? "bg-gray-100" : "bg-emerald-500"}`}
+                  style={{ height: `${m > lastMonth ? 2 : Math.max((v / max) * 100, v > 0 ? 3 : 1)}%` }}
+                  title={`${MONTH_FULL[m]}: ${euro(v)}`}
+                />
+              </div>
+              <div className="text-[9px] text-gray-400">{MONTH_NAMES[m]}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {sorted.length === 0 ? (
+        <p className="text-gray-400 text-sm py-8 text-center">Nessuna consegna quest'anno.</p>
+      ) : (
+        <OrdersByMonth
+          orders={sorted}
+          withVat
+          renderOrder={(o) => (
+            <OrderCompactRow key={o.id} order={o} fallbackName={client.name} onOpen={onOpenOrder} />
+          )}
+        />
+      )}
+    </div>
+  );
+}
+
 function ClienteDashboard({ data, client, actions }) {
   const [tab, setTab] = useState("ordini");
   const [subScreen, setSubScreen] = useState("dashboard");
@@ -5338,6 +6274,21 @@ function ClienteDashboard({ data, client, actions }) {
   const withLocalDismiss = (o) =>
     hiddenNotices[o.id] ? { ...o, scheduleNoticeDismissed: hiddenNotices[o.id] } : o;
   const myAddresses = (data.addresses || []).filter((a) => a.clientId === client.id);
+  // Sottoschermate con la barra in basso sempre visibile
+  const withNav = (inner) => (
+    <div className="flex flex-col h-full">
+      <div className="flex-1 overflow-y-auto">{inner}</div>
+      <BottomNav
+        items={bottomItems}
+        active={tab}
+        onChange={(k) => {
+          setDetailOrderId(null);
+          setSubScreen("dashboard");
+          setTab(k);
+        }}
+      />
+    </div>
+  );
 
   const myOrders = data.orders
     .filter((o) => o.clientId === client.id)
@@ -5351,6 +6302,7 @@ function ClienteDashboard({ data, client, actions }) {
 
   const bottomItems = [
     { key: "ordini", label: "Ordini", icon: <Shirt size={18} /> },
+    { key: "riepilogo", label: "Riepilogo", icon: <BarChart3 size={18} /> },
     { key: "messaggi", label: "Messaggi", icon: <MessageSquare size={18} /> },
   ];
 
@@ -5392,12 +6344,31 @@ function ClienteDashboard({ data, client, actions }) {
             active={tab}
             onChange={(k) => {
               setDetailOrderId(null);
+              setSubScreen("dashboard");
               setTab(k);
             }}
           />
         </div>
       );
     }
+  }
+
+  if (tab === "riepilogo") {
+    return (
+      <div className="flex flex-col h-full">
+        <div className="flex-1 overflow-y-auto">
+          <ClientYearDashboard client={client} orders={myOrders} onOpenOrder={setDetailOrderId} />
+        </div>
+        <BottomNav
+          items={bottomItems}
+          active={tab}
+          onChange={(k) => {
+            setSubScreen("dashboard");
+            setTab(k);
+          }}
+        />
+      </div>
+    );
   }
 
   if (subScreen === "newOrder") {
@@ -5420,7 +6391,7 @@ function ClienteDashboard({ data, client, actions }) {
   }
 
   if (subScreen === "profilo") {
-    return (
+    return withNav(
       <CompleteProfileScreen
         client={client}
         onComplete={(fields) => actions.completeProfile(client.id, fields)}
@@ -5430,7 +6401,7 @@ function ClienteDashboard({ data, client, actions }) {
   }
 
   if (subScreen === "addresses") {
-    return (
+    return withNav(
       <AddressesScreen
         client={client}
         addresses={(data.addresses || []).filter((a) => a.clientId === client.id)}
@@ -5443,7 +6414,7 @@ function ClienteDashboard({ data, client, actions }) {
   }
 
   if (subScreen === "saldare") {
-    return (
+    return withNav(
       <SaldareScreen
         orders={daSaldare}
         onBack={() => setSubScreen("dashboard")}
@@ -5452,8 +6423,8 @@ function ClienteDashboard({ data, client, actions }) {
   }
 
   if (subScreen === "cronologia") {
-    return (
-      <div className="px-6 pt-5 pb-6 h-full overflow-y-auto">
+    return withNav(
+      <div className="px-6 pt-5 pb-6">
         <ScreenHeader
           title="Cronologia"
           subtitle="Tutti i tuoi ordini"
@@ -5735,6 +6706,11 @@ export default function App() {
       await refresh();
       return res;
     },
+    undoPayment: async (orderId) => {
+      const res = await api.undoPayment(orderId);
+      await refresh();
+      return res;
+    },
     sendOrderMessage: async (orderId, sender, message) => {
       const res = await api.sendOrderMessage(orderId, sender, message);
       await refresh();
@@ -5845,8 +6821,8 @@ export default function App() {
 
   if (authUser === null) {
     return (
-      <div className="min-h-screen bg-gray-100 flex justify-center py-6 px-3">
-        <div className="w-full max-w-md bg-white rounded-[2rem] shadow-sm border border-gray-100 flex flex-col h-[820px] overflow-hidden">
+      <div className="min-h-screen bg-gray-100 flex justify-center sm:py-6 sm:px-3">
+        <div className="w-full max-w-md bg-white sm:rounded-[2rem] shadow-sm border border-gray-100 flex flex-col h-[100dvh] sm:h-[820px] overflow-hidden">
           <AuthScreen
             onLogin={actions.loginClient}
             onRegister={actions.registerClient}
@@ -5869,8 +6845,8 @@ export default function App() {
 
   if (rfidRole === "operatore") {
     return (
-      <div className="min-h-screen bg-gray-100 flex justify-center py-6 px-3">
-        <div className="w-full max-w-md bg-white rounded-[2rem] shadow-sm border border-gray-100 flex flex-col h-[820px] overflow-hidden">
+      <div className="min-h-screen bg-gray-100 flex justify-center sm:py-6 sm:px-3">
+        <div className="w-full max-w-md bg-white sm:rounded-[2rem] shadow-sm border border-gray-100 flex flex-col h-[100dvh] sm:h-[820px] overflow-hidden">
           <div className="flex-1 overflow-y-auto">
             <BiancheriaRfidScreen mode="operatore" onLogout={actions.logout} />
           </div>
@@ -5890,8 +6866,8 @@ export default function App() {
   const client = !data.isStaff ? data.clients.find((c) => c.userId === authUser.id) : null;
 
   return (
-    <div className="min-h-screen bg-gray-100 flex justify-center py-6 px-3">
-      <div className="w-full max-w-md bg-white rounded-[2rem] shadow-sm border border-gray-100 flex flex-col h-[820px] overflow-hidden">
+    <div className="min-h-screen bg-gray-100 flex justify-center sm:py-6 sm:px-3">
+      <div className="w-full max-w-md bg-white sm:rounded-[2rem] shadow-sm border border-gray-100 flex flex-col h-[100dvh] sm:h-[820px] overflow-hidden">
         <div className="flex-1 overflow-hidden">
           {data.isStaff ? (
             <LavanderiaView data={data} actions={actions} />

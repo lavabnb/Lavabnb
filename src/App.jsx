@@ -2839,16 +2839,16 @@ function PendingPaymentsScreen({ orders, clients, method, title, subtitle, onBac
   const byDateAsc = (a, b) =>
     `${a.deliveryDate || ""}T${a.deliveryTime || ""}`.localeCompare(`${b.deliveryDate || ""}T${b.deliveryTime || ""}`) ||
     a.id - b.id;
-  const list = (openClientId ? pending.filter((o) => o.clientId === openClientId) : pending).sort(byDateAsc);
+  const list = (openClientId != null ? pending.filter((o) => o.clientId === openClientId) : pending).sort(byDateAsc);
   const perClient = {};
   pending.forEach((o) => {
-    if (!perClient[o.clientId]) perClient[o.clientId] = { count: 0, total: 0, oldest: o.deliveryDate };
+    if (!perClient[o.clientId]) perClient[o.clientId] = { id: o.clientId, count: 0, total: 0, oldest: o.deliveryDate };
     perClient[o.clientId].count += 1;
     perClient[o.clientId].total += o.total * (method === "carta" ? 1.22 : 1);
     if ((o.deliveryDate || "") < (perClient[o.clientId].oldest || "")) perClient[o.clientId].oldest = o.deliveryDate;
   });
   useEffect(() => {
-    if (openClientId && !perClient[openClientId]) setOpenClientId(null);
+    if (openClientId != null && !perClient[openClientId]) setOpenClientId(null);
   });
   const clientRows = Object.entries(perClient).sort((a, b) => (a[1].oldest || "").localeCompare(b[1].oldest || ""));
   const [confirmingId, setConfirmingId] = useState(null);
@@ -2860,11 +2860,11 @@ function PendingPaymentsScreen({ orders, clients, method, title, subtitle, onBac
   return (
     <div className="px-6 pt-5 pb-8">
       <ScreenHeader
-        title={openClientId ? clientName(openClientId) : title}
-        subtitle={openClientId ? `${title} • dal più vecchio al più recente` : subtitle}
-        onBack={openClientId ? () => setOpenClientId(null) : onBack}
+        title={openClientId != null ? clientName(openClientId) : title}
+        subtitle={openClientId != null ? `${title} • dal più vecchio al più recente` : subtitle}
+        onBack={openClientId != null ? () => setOpenClientId(null) : onBack}
       />
-      {!openClientId && (
+      {openClientId == null && (
       <div className="flex bg-gray-100 rounded-xl p-1 mb-4">
         {[
           [false, "In sospeso"],
@@ -2882,7 +2882,7 @@ function PendingPaymentsScreen({ orders, clients, method, title, subtitle, onBac
         ))}
       </div>
       )}
-      {showHistory && !openClientId ? (
+      {showHistory && openClientId == null ? (
         <PaidHistoryList
           orders={orders}
           clients={clients}
@@ -2902,15 +2902,15 @@ function PendingPaymentsScreen({ orders, clients, method, title, subtitle, onBac
       {list.length === 0 && (
         <p className="text-gray-400 text-sm py-8 text-center">Niente in sospeso! 🎉</p>
       )}
-      {!openClientId &&
+      {openClientId == null &&
         clientRows.map(([cid, c]) => (
           <button
             key={cid}
-            onClick={() => setOpenClientId(Number(cid))}
+            onClick={() => setOpenClientId(c.id)}
             className="w-full text-left border border-gray-200 rounded-2xl px-4 py-3 mb-3 flex items-center justify-between gap-3"
           >
             <div className="min-w-0">
-              <div className="font-bold text-gray-900 text-sm truncate">{clientName(Number(cid))}</div>
+              <div className="font-bold text-gray-900 text-sm truncate">{clientName(c.id)}</div>
               <div className="text-xs text-gray-400">
                 {c.count} {c.count === 1 ? "ordine" : "ordini"} • il più vecchio del {formatIT(c.oldest)}
               </div>
@@ -2921,7 +2921,7 @@ function PendingPaymentsScreen({ orders, clients, method, title, subtitle, onBac
             </div>
           </button>
         ))}
-      {openClientId && (
+      {openClientId != null && (
       <OrdersByMonth
         orders={list}
         oldestFirst
@@ -3217,7 +3217,7 @@ function MonthlyRevenueScreen({ orders, clients, onBack }) {
     filtered.forEach((o) => {
       const k = revenueMonthKey(o);
       if (k !== mk(year, m) && k !== mk(year - 1, m)) return;
-      if (!map[o.clientId]) map[o.clientId] = { cur: 0, prev: 0, ordini: 0 };
+      if (!map[o.clientId]) map[o.clientId] = { id: o.clientId, cur: 0, prev: 0, ordini: 0 };
       if (k === mk(year, m)) {
         map[o.clientId].cur += o.total;
         map[o.clientId].ordini += 1;
@@ -3230,7 +3230,7 @@ function MonthlyRevenueScreen({ orders, clients, onBack }) {
   consegnati.forEach((o) => {
     const y = Number(revenueMonthKey(o).slice(0, 4));
     if (y !== year && y !== year - 1) return;
-    if (!perCliente[o.clientId]) perCliente[o.clientId] = { cur: 0, prev: 0, ordini: 0 };
+    if (!perCliente[o.clientId]) perCliente[o.clientId] = { id: o.clientId, cur: 0, prev: 0, ordini: 0 };
     if (y === year) {
       perCliente[o.clientId].cur += o.total;
       perCliente[o.clientId].ordini += 1;
@@ -3358,7 +3358,7 @@ function MonthlyRevenueScreen({ orders, clients, onBack }) {
                   {clientsInMonth(r.m).map(([cid, c]) => (
                     <div key={cid} className="flex items-center justify-between py-1.5 text-sm gap-2">
                       <div className="min-w-0">
-                        <div className="text-gray-800 truncate">{clientName(Number(cid))}</div>
+                        <div className="text-gray-800 truncate">{clientName(c.id)}</div>
                         <div className="text-[11px] text-gray-400">
                           {c.ordini} {c.ordini === 1 ? "ordine" : "ordini"}
                           {r.cur > 0 && ` • ${((c.cur / r.cur) * 100).toFixed(0)}% del mese`}
@@ -3385,11 +3385,11 @@ function MonthlyRevenueScreen({ orders, clients, onBack }) {
             return (
               <button
                 key={cid}
-                onClick={() => setClientFilter(String(cid))}
+                onClick={() => setClientFilter(String(c.id))}
                 className="w-full text-left py-2 border-b border-gray-50 last:border-b-0"
               >
                 <div className="flex items-center justify-between text-sm gap-2">
-                  <span className="text-gray-800 truncate">{clientName(Number(cid))}</span>
+                  <span className="text-gray-800 truncate">{clientName(c.id)}</span>
                   <span className="font-semibold text-gray-900 shrink-0">{euro(c.cur)}</span>
                 </div>
                 <div className="mt-1 h-1.5 bg-gray-100 rounded-full overflow-hidden">
@@ -3439,14 +3439,15 @@ function StatBreakdownScreen({ kind, orders, clients, catalog, onBack, onOpenCli
   const perType = {};
   yearOrders.forEach((o) => {
     const v = valueOf(o);
-    perClient[o.clientId] = (perClient[o.clientId] || 0) + v;
+    if (!perClient[o.clientId]) perClient[o.clientId] = { id: o.clientId, v: 0 };
+    perClient[o.clientId].v += v;
     perMonth[Number(revenueMonthKey(o).slice(5, 7)) - 1] += v;
     o.items.forEach((it) => {
       const tv = kind === "kg" ? it.qty * itemWeight(it, catalog) : kind === "pezzi" ? it.qty : kind === "entrate" ? it.qty * it.price : 0;
       if (tv) perType[it.name] = (perType[it.name] || 0) + tv;
     });
   });
-  const clientRows = Object.entries(perClient).sort((a, b) => b[1] - a[1]);
+  const clientRows = Object.values(perClient).sort((a, b) => b.v - a.v);
   const typeRows = Object.entries(perType).sort((a, b) => b[1] - a[1]);
   const lastMonth = new Date().getMonth();
 
@@ -3487,7 +3488,7 @@ function StatBreakdownScreen({ kind, orders, clients, catalog, onBack, onOpenCli
         <div className="font-bold text-gray-900 text-sm mb-1">Per cliente</div>
         {clientRows.length === 0 && <p className="text-gray-400 text-sm">Nessuna consegna quest'anno.</p>}
         <Bars
-          rows={clientRows.map(([cid, v]) => [getClientName(clients, Number(cid)), v, Number(cid)])}
+          rows={clientRows.map((c) => [getClientName(clients, c.id), c.v, c.id])}
           onPick={onOpenClient}
         />
         {clientRows.length > 0 && (

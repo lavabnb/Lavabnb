@@ -39,7 +39,9 @@ export function activeLinks(apt) {
   return cm.length ? cm : apt.icalLinks;
 }
 
-let state = {
+// Dati di prova usati solo dall'anteprima
+function demoState() {
+  return {
   // Servizi sbloccati dalla lavanderia per ogni cliente
   services: {
     1: { pulizie: true, guida: true },
@@ -48,7 +50,8 @@ let state = {
   // Impostazioni generali del servizio (decise dalla lavanderia)
   // reviewEvery: ogni quante pulizie della stessa addetta compare la valutazione all'host
   // bonusPerFive: premio in euro pagato dalla lavanderia per ogni valutazione a 5 stelle
-  settings: { reviewEvery: 10, bonusPerFive: 5, autoAssign: true },
+  // videoMaxPerClient / videoMaxMb: limite dei video caricati nelle guide ospiti di ogni cliente
+  settings: { reviewEvery: 10, bonusPerFive: 5, autoAssign: true, videoMaxPerClient: 2, videoMaxMb: 50 },
   // Ore extra inserite dalla lavanderia (trasferimenti, formazione, correzioni)
   hourAdjustments: [
     { id: "h-1", cleanerId: "cl-1", date: iso(-10), minutes: 60, note: "Trasferimenti tra appartamenti" },
@@ -160,6 +163,40 @@ let state = {
     { id: "r-1", apartmentId: "apt-1", type: "segnalazione", text: "La lampadina del bagno non funziona", createdAt: new Date(Date.now() - 36e5 * 5).toISOString(), status: "nuova" },
   ],
 };
+}
+
+// Stato iniziale vuoto: nell'app vera i dati arrivano dal database
+function emptyState() {
+  return {
+    services: {},
+    settings: { reviewEvery: 10, bonusPerFive: 5, autoAssign: true, videoMaxPerClient: 2, videoMaxMb: 50 },
+    ratingSnoozed: {},
+    reviews: [],
+    hourAdjustments: [],
+    payslips: [],
+    paidBonuses: {},
+    notifications: [],
+    cleaners: [],
+    apartments: [],
+    cleanings: [],
+    checklist: [
+      "Cambio lenzuola e asciugamani",
+      "Bagno: sanitari, doccia, specchio",
+      "Cucina: piano, lavello, frigo",
+      "Pavimenti aspirati e lavati",
+      "Spazzatura svuotata",
+      "Kit cortesia rifornito",
+    ],
+    guides: {},
+    requests: [],
+  };
+}
+let state = emptyState();
+// Solo per l'anteprima: carica appartamenti, addette e pulizie di prova
+export function loadDemoData() {
+  state = demoState();
+  emit();
+}
 
 const listeners = new Set();
 function emit() { listeners.forEach((l) => l()); }
@@ -363,6 +400,12 @@ export function lastCleanerFor(s, apartmentId) {
   return done[0] ? s.cleaners.find((c) => c.id === done[0].cleanerId) : null;
 }
 export const todayISO = () => iso(0);
+
+// Video già caricati da un cliente in tutte le sue guide (escluso l'elemento che sta modificando)
+export function videosUsed(s, clientId, excludeSectionId) {
+  const apts = s.apartments.filter((a) => a.clientId === clientId).map((a) => a.id);
+  return apts.reduce((t, id) => t + ((s.guides[id]?.sections) || []).filter((x) => x.videoFile && x.id !== excludeSectionId).length, 0);
+}
 
 // Account addetta: collega l'utente che ha fatto l'accesso alla sua scheda addetta
 export function cleanerForUser(user) {

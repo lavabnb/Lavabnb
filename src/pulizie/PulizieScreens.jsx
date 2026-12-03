@@ -315,6 +315,20 @@ export function PulizieAdminScreen({ clients }) {
             unit="€ per ogni 5 stelle"
             onChange={(v) => P.setSetting("bonusPerFive", Math.max(0, v))}
           />
+          <Stepper
+            title="Video nelle guide ospiti"
+            help="Quanti video può caricare ogni cliente in tutte le sue guide. Oltre il limite può usare i link YouTube."
+            value={s.settings.videoMaxPerClient}
+            unit="video per cliente"
+            onChange={(v) => P.setSetting("videoMaxPerClient", Math.max(0, v))}
+          />
+          <Stepper
+            title="Dimensione massima di un video"
+            help="50 MB bastano per circa 1 minuto in qualità 720p."
+            value={s.settings.videoMaxMb}
+            unit="MB per video"
+            onChange={(v) => P.setSetting("videoMaxMb", Math.max(10, v))}
+          />
           <div className="text-xs font-bold text-gray-600 mb-2 mt-5">Premi da pagare</div>
           {toPay.length === 0 && <p className="text-sm text-gray-500 mb-3">Nessun premio in sospeso.</p>}
           {toPay.map((b) => (
@@ -861,7 +875,8 @@ export function GuidaHostScreen({ client }) {
   };
   const back = () => setPage(null);
 
-  if (editing) return <EditItem kind={editing.kind} item={editing.item} guide={g} onSave={save} onClose={() => setEditing(null)} />;
+  const videoLimits = { used: P.videosUsed(s, client.id, editing?.item?.id), max: s.settings.videoMaxPerClient, maxMb: s.settings.videoMaxMb };
+  if (editing) return <EditItem kind={editing.kind} item={editing.item} guide={g} onSave={save} onClose={() => setEditing(null)} videoLimits={videoLimits} />;
 
   if (page === "qr") {
     return (
@@ -1024,21 +1039,26 @@ export function GuidaHostScreen({ client }) {
   );
 }
 
-function VideoField({ value, onChange }) {
+function VideoField({ value, onChange, limits }) {
   const ref = useRef(null);
   const [tooBig, setTooBig] = useState(false);
+  const { used, max, maxMb } = limits;
+  const full = !value.videoFile && used >= max;
   const pick = (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file) return;
-    if (file.size > 200 * 1024 * 1024) return setTooBig(true);
+    if (!file || full) return;
+    if (file.size > maxMb * 1024 * 1024) return setTooBig(true);
     setTooBig(false);
     onChange({ videoFile: { url: URL.createObjectURL(file), name: file.name, sizeMb: Math.round(file.size / 1048576) } });
   };
   return (
     <div className="mb-4">
-      <span className="block text-xs font-bold text-gray-700 mb-1.5">Video per l'ospite</span>
-      <input ref={ref} type="file" accept="video/*" className="hidden" onChange={pick} />
+      <span className="flex items-center justify-between text-xs font-bold text-gray-700 mb-1.5">
+        <span>Video per l'ospite</span>
+        <span className={`font-semibold ${used + (value.videoFile ? 1 : 0) >= max ? "text-amber-700" : "text-gray-500"}`}>Video usati: {used + (value.videoFile ? 1 : 0)} di {max}</span>
+      </span>
+      {!full && <input ref={ref} type="file" accept="video/*" className="hidden" onChange={pick} />}
       {value.videoFile ? (
         <div className="border border-gray-200 rounded-2xl overflow-hidden">
           <video src={value.videoFile.url} controls playsInline className="w-full bg-black max-h-56" />
@@ -1048,14 +1068,18 @@ function VideoField({ value, onChange }) {
             <button type="button" onClick={() => onChange({ videoFile: null })} className="text-xs font-semibold text-rose-600 px-1">Togli</button>
           </div>
         </div>
+      ) : full ? (
+        <div className="border border-amber-200 bg-amber-50 rounded-2xl p-3 text-xs text-amber-900">
+          Hai già caricato {max} video nelle tue guide, il massimo previsto. Togline uno da un'altra informazione oppure usa un link YouTube qui sotto.
+        </div>
       ) : (
         <button type="button" onClick={() => ref.current?.click()} className="w-full border border-dashed border-gray-300 rounded-2xl py-5 flex flex-col items-center gap-1.5 text-gray-700">
           <span className="w-10 h-10 rounded-full bg-gray-900 text-white flex items-center justify-center"><Camera size={18} /></span>
           <span className="text-sm font-semibold">Carica video dal telefono</span>
-          <span className="text-[11px] text-gray-400">Registra o scegli dalla galleria · massimo 200 MB</span>
+          <span className="text-[11px] text-gray-600">Massimo {maxMb} MB · consigliato: meno di 1 minuto, qualità 720p</span>
         </button>
       )}
-      {tooBig && <p className="text-xs text-rose-600 mt-1.5">Il video è troppo grande. Accorcialo o registralo a qualità più bassa.</p>}
+      {tooBig && <p className="text-xs text-rose-600 mt-1.5">Il video supera i {maxMb} MB. Accorcialo o registralo in qualità più bassa (720p).</p>}
       <details className="mt-2" open={!!value.video && !value.videoFile}>
         <summary className="text-xs font-semibold text-gray-500 cursor-pointer">Oppure usa un link YouTube</summary>
         <div className="mt-2"><Input placeholder="https://youtu.be/…" value={value.video || ""} onChange={(e) => onChange({ video: e.target.value })} /></div>
@@ -1080,7 +1104,7 @@ const EDIT_DEF = {
   place: { list: "places", title: "locale", empty: { name: "", desc: "", distance: "", mapsUrl: "", discount: "" }, required: "name" },
   emergency: { list: "emergency", title: "fascia oraria", empty: { from: "08:00", to: "20:00", label: "", phone: "" }, required: "phone" },
 };
-function EditItem({ kind, item, guide, onSave, onClose }) {
+function EditItem({ kind, item, guide, onSave, onClose, videoLimits }) {
   const def = EDIT_DEF[kind];
   const [f, setF] = useState(item || { ...def.empty, id: `x${Date.now()}` });
   const [err, setErr] = useState("");
@@ -1110,7 +1134,7 @@ function EditItem({ kind, item, guide, onSave, onClose }) {
             </Field>
             <Field label="Titolo *"><Input placeholder="Wi-Fi" value={f.title} onChange={set("title")} /></Field>
             <Field label="Testo per l'ospite"><TextArea placeholder="Rete: CasaMestre_5G · Password: benvenuti2026" value={f.text} onChange={set("text")} /></Field>
-            <VideoField value={f} onChange={(v) => setF({ ...f, ...v })} />
+            <VideoField value={f} onChange={(v) => setF({ ...f, ...v })} limits={videoLimits} />
             <div className="flex items-center justify-between border border-gray-200 rounded-xl p-3.5">
               <span>
                 <span className="block text-sm font-bold text-gray-900 flex items-center gap-1.5"><Lock size={14} /> Proteggi con PIN</span>

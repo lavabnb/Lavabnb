@@ -1,11 +1,14 @@
 // Collegamento diretto al database per le funzioni su Vercel.
-// Richiede la variabile DATABASE_URL (stringa di connessione di Neon) nelle impostazioni del progetto Vercel.
+// Usa PZ_DATABASE_URL (stringa di connessione del branch "main" di Neon, lo stesso usato dall'app).
+// DATABASE_URL resta come riserva: il collegamento Neon-Vercel la imposta e negli indirizzi di prova
+// punta a una copia del database, quindi non va bene per le prove.
 import { neon } from "@neondatabase/serverless";
 
 let sql;
 export function db() {
-  if (!process.env.DATABASE_URL) throw new Error("Manca DATABASE_URL nelle variabili di Vercel");
-  if (!sql) sql = neon(process.env.DATABASE_URL);
+  const url = process.env.PZ_DATABASE_URL || process.env.DATABASE_URL;
+  if (!url) throw new Error("Manca PZ_DATABASE_URL nelle variabili di Vercel");
+  if (!sql) sql = neon(url);
   return sql;
 }
 export const q = (text, params = []) => db().query(text, params);

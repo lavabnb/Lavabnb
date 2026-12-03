@@ -6707,7 +6707,15 @@ function MainApp() {
     if (!authUser) return undefined;
     loadFromDb();
     const t = setInterval(refreshIfIdle, 60000);
-    return () => clearInterval(t);
+    // Quando l'app torna in primo piano (es. riaperta sul telefono) rilegge subito i dati
+    const onVisible = () => document.visibilityState === "visible" && refreshIfIdle();
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
   }, [authUser]);
 
   const refresh = useCallback(async () => {

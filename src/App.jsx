@@ -20,10 +20,23 @@ import {
   ChevronDown,
   Settings,
   X,
+  Sparkles,
+  BookOpen,
 } from "lucide-react";
 import * as api from "./api";
 import BiancheriaRfidScreen, { RfidNavIcon } from "./rfid/BiancheriaRfidScreen.jsx";
 import * as rfidApi from "./rfid/rfidApi";
+import {
+  ServiziExtraCard,
+  PulizieAdminScreen,
+  PulizieHostScreen,
+  RatingPrompt,
+  GuidaHostScreen,
+  AddettaView,
+  GuidaOspiteView,
+} from "./pulizie/PulizieScreens.jsx";
+import InvoiceBuilder from "./fatture/InvoiceBuilder.jsx";
+import { usePulizie, cleanerForUser, resetSession, pendingReview, bonusesOf } from "./pulizie/pulizieStore";
 
 // ---------- Date helpers ----------
 // Nota: le date sono sempre gestite come data LOCALE (ora italiana).
@@ -245,12 +258,17 @@ function BottomNav({ items, active, onChange }) {
         <button
           key={it.key}
           onClick={() => onChange(it.key)}
-          className={`flex flex-col items-center gap-1 text-[11px] font-semibold px-2 ${
+          className={`relative flex flex-col items-center gap-1 text-[11px] font-semibold px-2 ${
             active === it.key ? "text-gray-900" : "text-gray-400"
           }`}
         >
           {it.icon}
           {it.label}
+          {it.badge > 0 && (
+            <span className="absolute -top-1.5 right-0 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
+              {it.badge}
+            </span>
+          )}
         </button>
       ))}
     </div>
@@ -412,6 +430,8 @@ function ClientDetailScreen({
           Cliente aggiunto manualmente: non ha ancora registrato un account in app.
         </div>
       )}
+
+      <ServiziExtraCard client={client} />
 
       <div className="border border-gray-200 rounded-2xl p-4 mb-6">
         <div className="text-sm font-bold text-gray-900 mb-2">Metodo di pagamento preferito</div>
@@ -2660,7 +2680,13 @@ function OrdersByMonth({ orders, renderOrder, oldestFirst = false, withVat = fal
   });
 }
 
-function ClientInvoiceScreen({ clientId, clientName, orders, onBack, onOpenDetail, onConfirmPayment }) {
+function ClientInvoiceScreen(props) {
+  const [building, setBuilding] = useState(false);
+  if (building && props.client) return <InvoiceBuilder client={props.client} orders={props.orders} onBack={() => setBuilding(false)} />;
+  return <ClientInvoiceList {...props} onBuild={() => setBuilding(true)} />;
+}
+
+function ClientInvoiceList({ clientId, clientName, client, orders, onBack, onOpenDetail, onConfirmPayment, onBuild }) {
   const sorted = [...orders].sort((a, b) => {
     const da = `${a.deliveryDate}T${a.deliveryTime || "00:00"}`;
     const db = `${b.deliveryDate}T${b.deliveryTime || "00:00"}`;
@@ -2676,6 +2702,11 @@ function ClientInvoiceScreen({ clientId, clientName, orders, onBack, onOpenDetai
   return (
     <div className="px-6 pt-5 pb-8">
       <ScreenHeader title={clientName} subtitle="Ordini consegnati e stato pagamento" onBack={onBack} />
+      {client && (
+        <button onClick={onBuild} className="w-full bg-gray-900 text-white rounded-xl py-3 font-bold mb-4 flex items-center justify-center gap-2">
+          <Euro size={16} /> Crea fattura
+        </button>
+      )}
 
       <div className="grid grid-cols-2 gap-3 mb-5">
         <StatCard value={`€${totale.toFixed(2)}`} label="Totale consegnato" />
@@ -3664,6 +3695,7 @@ function StatisticheScreen({ orders, clients, catalog, returns, onOpenDetail, on
       <ClientInvoiceScreen
         clientId={viewingClientId}
         clientName={clientName(viewingClientId)}
+        client={clients.find((c) => c.id === viewingClientId)}
         orders={orders.filter((o) => o.clientId === viewingClientId && o.status === "consegnato")}
         onBack={() => setViewingClientId(null)}
         onOpenDetail={onOpenDetail}
@@ -3904,10 +3936,17 @@ function LavanderiaView({ data, actions }) {
     }
   }, [detailOrderId]);
 
+  // Avvisi del servizio pulizie: pulizie da assegnare e premi da pagare
+  const pulizieState = usePulizie();
+  const pulizieAlerts =
+    pulizieState.cleanings.filter((c) => c.status !== "fatta" && !c.cleanerId).length +
+    bonusesOf(pulizieState).filter((b) => !b.paid).length;
+
   const navItems = [
     { key: "dashboard", label: "Dashboard", icon: <Home size={18} /> },
     { key: "clienti", label: "Clienti", icon: <Users size={18} /> },
     { key: "calendario", label: "Calendario", icon: <CalendarIcon size={18} /> },
+    { key: "pulizie", label: "Pulizie", icon: <Sparkles size={18} />, badge: pulizieAlerts },
     { key: "statistiche", label: "Statistiche", icon: <BarChart3 size={18} /> },
     { key: "rfid", label: "Biancheria", icon: <RfidNavIcon /> },
   ];
@@ -4035,6 +4074,8 @@ function LavanderiaView({ data, actions }) {
     );
   } else if (nav === "rfid") {
     content = <BiancheriaRfidScreen clients={data.clients} orders={data.orders} />;
+  } else if (nav === "pulizie") {
+    content = <PulizieAdminScreen clients={data.clients} />;
   }
 
   // Il dettaglio ordine si apre "sopra" la pagina corrente: la pagina sotto resta com'era
@@ -6301,11 +6342,30 @@ function ClienteDashboard({ data, client, actions }) {
     (n) => n.clientId === client.id && n.audience !== "staff"
   );
 
+  // Sezioni sbloccate dalla lavanderia per questo cliente
+  const pulizieState = usePulizie();
+  const extra = pulizieState.services[client.id] || {};
   const bottomItems = [
-    { key: "ordini", label: "Ordini", icon: <Shirt size={18} /> },
+    { key: "ordini", label: "Biancheria", icon: <Shirt size={18} /> },
     { key: "riepilogo", label: "Riepilogo", icon: <BarChart3 size={18} /> },
+    ...(extra.pulizie ? [{ key: "pulizie", label: "Pulizie", icon: <Sparkles size={18} />, badge: pendingReview(pulizieState, client.id) ? 1 : 0 }] : []),
+    ...(extra.guida
+      ? [{ key: "guida", label: "Guida", icon: <BookOpen size={18} />, badge: pulizieState.requests.filter((r) => r.status === "nuova" && pulizieState.apartments.some((a) => a.id === r.apartmentId && a.clientId === client.id)).length }]
+      : []),
     { key: "messaggi", label: "Messaggi", icon: <MessageSquare size={18} /> },
   ];
+
+  if ((tab === "pulizie" && extra.pulizie) || (tab === "guida" && extra.guida)) {
+    return (
+      <div className="flex flex-col h-full relative">
+        <div className="flex-1 overflow-y-auto">
+          {tab === "pulizie" ? <PulizieHostScreen client={client} /> : <GuidaHostScreen client={client} />}
+        </div>
+        <BottomNav items={bottomItems} active={tab} onChange={setTab} />
+        <RatingPrompt client={client} />
+      </div>
+    );
+  }
 
   if (tab === "messaggi") {
     return (
@@ -6450,7 +6510,8 @@ function ClienteDashboard({ data, client, actions }) {
   const activeOrders = myOrders.filter((o) => o.status !== "consegnato");
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full relative">
+      <RatingPrompt client={client} />
       <div className="flex-1 overflow-y-auto px-6 pt-5">
         <div className="flex justify-center mb-4">
           <img src="/logo.png" alt="LavaBNB" className="h-7" />
@@ -6563,7 +6624,7 @@ function ClienteView({ data, client, actions }) {
 }
 
 // ================= APP ROOT =================
-export default function App() {
+function MainApp() {
   const [authUser, setAuthUser] = useState(undefined); // undefined = in caricamento, null = non loggato
   // Ruolo RFID dal database: undefined = in verifica, "operatore" = accesso solo alla Biancheria RFID
   const [rfidRole, setRfidRole] = useState(undefined);
@@ -6807,6 +6868,7 @@ export default function App() {
       api.resetPasswordWithOtp(email, otp, newPassword),
     logout: async () => {
       await api.signOut();
+      resetSession();
       setAuthUser(null);
       setData(null);
     },
@@ -6840,6 +6902,17 @@ export default function App() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <Loader2 className="animate-spin text-gray-400" size={28} />
+      </div>
+    );
+  }
+
+  const cleaner = cleanerForUser(authUser);
+  if (cleaner) {
+    return (
+      <div className="min-h-screen bg-gray-100 flex justify-center py-6 px-3">
+        <div className="w-full max-w-md bg-white rounded-[2rem] shadow-sm border border-gray-100 flex flex-col h-[820px] overflow-hidden">
+          <AddettaView cleanerId={cleaner.id} onLogout={actions.logout} />
+        </div>
       </div>
     );
   }
@@ -6886,4 +6959,21 @@ export default function App() {
       </div>
     </div>
   );
+}
+
+// ================= ROOT =================
+// La guida ospiti è pubblica: si apre dal QR code con ?guida=<appartamento>
+export default function App() {
+  const params = new URLSearchParams(window.location.search);
+  const guida = params.get("guida");
+  if (guida) {
+    return (
+      <div className="min-h-screen bg-gray-100 flex justify-center sm:py-6 sm:px-3">
+        <div className="w-full max-w-md bg-white sm:rounded-[2rem] sm:shadow-sm sm:border border-gray-100 flex flex-col h-screen sm:h-[820px] overflow-hidden">
+          <GuidaOspiteView apartmentId={guida} initialPage={params.get("pagina") || undefined} />
+        </div>
+      </div>
+    );
+  }
+  return <MainApp />;
 }

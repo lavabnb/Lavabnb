@@ -1,0 +1,1898 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronLeft, ChevronRight, Star, Sparkles, BookOpen, Camera, Clock, Check, Plus, X, Trash2,
+  Pencil, RefreshCw, KeyRound, Wifi, Thermometer, Car, Utensils, Phone, Search, QrCode, Heart,
+  MapPin, ExternalLink, Lock, LogOut, User, CalendarDays, Gift, Info, Send, Link, Shirt, Bell, FileText,
+} from "lucide-react";
+import * as P from "./pulizieStore";
+import { qrSvg } from "./qr";
+
+// ---------- helper ----------
+const GIORNI = ["dom", "lun", "mar", "mer", "gio", "ven", "sab"];
+function dayLabel(iso) {
+  const t = P.todayISO();
+  const d = new Date(iso + "T00:00:00");
+  const diff = Math.round((d - new Date(t + "T00:00:00")) / 864e5);
+  if (diff === 0) return "Oggi";
+  if (diff === 1) return "Domani";
+  if (diff === -1) return "Ieri";
+  return `${GIORNI[d.getDay()]} ${d.getDate()}/${d.getMonth() + 1}`;
+}
+const fmtAvg = (n) => n.toFixed(1).replace(".", ",");
+function initials(name) {
+  return name.split(" ").map((p) => p[0]).slice(0, 2).join("").toUpperCase();
+}
+export function guestUrl(apartmentId) {
+  const origin = typeof window !== "undefined" && window.location.protocol.startsWith("http") ? window.location.origin : "https://lavabnb.vercel.app";
+  return `${origin}/?guida=${apartmentId}`;
+}
+export function tipsUrl(apartmentId) {
+  return `${guestUrl(apartmentId)}&pagina=mance`;
+}
+function openGuest(apartmentId, page) {
+  if (window.__lavabnbOpenGuest) return window.__lavabnbOpenGuest(apartmentId, page);
+  window.open(page ? tipsUrl(apartmentId) : guestUrl(apartmentId), "_blank");
+}
+
+function Header({ title, subtitle, onBack, right }) {
+  return (
+    <div className="mb-4 flex items-start justify-between gap-3">
+      <div>
+        {onBack ? (
+          <button onClick={onBack} className="flex items-center gap-2 text-gray-900 mb-1">
+            <ChevronLeft size={22} />
+            <span className="text-2xl font-bold">{title}</span>
+          </button>
+        ) : (
+          <h2 className="text-2xl font-bold text-gray-900">{title}</h2>
+        )}
+        {subtitle && <p className="text-gray-500 text-sm mt-1">{subtitle}</p>}
+      </div>
+      {right}
+    </div>
+  );
+}
+function Tabs({ items, active, onChange }) {
+  return (
+    <div className="flex gap-2 mb-4 overflow-x-auto no-scrollbar">
+      {items.map((t) => (
+        <button
+          key={t.key}
+          onClick={() => onChange(t.key)}
+          className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold border ${
+            active === t.key ? "bg-gray-900 text-white border-gray-900" : "border-gray-200 text-gray-600"
+          }`}
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+function Toggle({ on, onChange }) {
+  return (
+    <button
+      onClick={() => onChange(!on)}
+      className={`w-11 h-6 rounded-full relative transition-colors shrink-0 ${on ? "bg-gray-900" : "bg-gray-300"}`}
+      aria-pressed={on}
+    >
+      <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all ${on ? "left-[22px]" : "left-0.5"}`} />
+    </button>
+  );
+}
+function Stars({ value, onChange, size = 30 }) {
+  return (
+    <div className="flex justify-center gap-1">
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button key={n} onClick={() => onChange && onChange(n)} aria-label={`${n} stelle`} disabled={!onChange}>
+          <Star size={size} className={n <= value ? "text-amber-400 fill-amber-400" : "text-gray-300"} />
+        </button>
+      ))}
+    </div>
+  );
+}
+function Avatar({ name, size = "w-10 h-10 text-sm" }) {
+  return (
+    <div className={`${size} rounded-full bg-emerald-50 text-emerald-700 font-bold flex items-center justify-center shrink-0`}>
+      {initials(name)}
+    </div>
+  );
+}
+const STATUS_BADGE = {
+  da_assegnare: { label: "Da assegnare", cls: "bg-rose-50 text-rose-700" },
+  assegnata: { label: "Assegnata", cls: "bg-blue-50 text-blue-700" },
+  fatta: { label: "Fatta", cls: "bg-gray-100 text-gray-600" },
+  da_valutare: { label: "Da valutare", cls: "bg-amber-50 text-amber-700" },
+};
+function Badge({ kind }) {
+  const b = STATUS_BADGE[kind];
+  return <span className={`text-[11px] font-semibold rounded-full px-2 py-0.5 ${b.cls}`}>{b.label}</span>;
+}
+function badgeKind(c) {
+  return c.status;
+}
+function Input(props) {
+  return <input {...props} className={`w-full border border-gray-300 rounded-lg px-3 py-2 text-sm ${props.className || ""}`} />;
+}
+function TextArea(props) {
+  return <textarea {...props} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm min-h-[80px]" />;
+}
+function Card({ children, className = "", onClick }) {
+  const Tag = onClick ? "button" : "div";
+  return (
+    <Tag onClick={onClick} className={`w-full text-left border border-gray-200 rounded-2xl p-4 mb-3 ${className}`}>
+      {children}
+    </Tag>
+  );
+}
+function QrBox({ url, title, subtitle }) {
+  const svg = useMemo(() => qrSvg(url, 168), [url]);
+  const download = () => {
+    const blob = new Blob([svg], { type: "image/svg+xml" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${title.replace(/\s+/g, "-").toLowerCase()}.svg`;
+    a.click();
+  };
+  return (
+    <div className="border border-gray-200 rounded-2xl p-4 mb-3 text-center">
+      <div className="font-bold text-gray-900">{title}</div>
+      <p className="text-xs text-gray-500 mb-3">{subtitle}</p>
+      <div className="flex justify-center" dangerouslySetInnerHTML={{ __html: svg }} />
+      <p className="text-[11px] text-gray-400 break-all mt-2">{url}</p>
+      <button onClick={download} className="mt-3 text-xs font-semibold border border-gray-300 rounded-full px-4 py-1.5">
+        Scarica per la stampa
+      </button>
+    </div>
+  );
+}
+
+// =====================================================================
+// LAVANDERIA: sblocco servizi per il singolo cliente
+// =====================================================================
+export function ServiziExtraCard({ client }) {
+  const s = P.usePulizie();
+  const sv = s.services[client.id] || {};
+  return (
+    <div className="border border-gray-200 rounded-2xl p-4 mb-6">
+      <div className="text-sm font-bold text-gray-900 mb-1">Servizi extra</div>
+      <p className="text-xs text-gray-400 mb-3">Sblocca le sezioni nell'app di questo cliente.</p>
+      <div className="flex items-center justify-between py-2">
+        <div className="flex items-center gap-3">
+          <Sparkles size={18} className="text-gray-700" />
+          <div>
+            <div className="text-sm font-semibold text-gray-900">Servizio pulizie</div>
+            <div className="text-xs text-gray-400">Calendari iCal, addette, valutazioni</div>
+          </div>
+        </div>
+        <Toggle on={!!sv.pulizie} onChange={(v) => P.setService(client.id, "pulizie", v)} />
+      </div>
+      <div className="flex items-center justify-between py-2 border-t border-gray-100">
+        <div className="flex items-center gap-3">
+          <BookOpen size={18} className="text-gray-700" />
+          <div>
+            <div className="text-sm font-semibold text-gray-900">Guida ospiti</div>
+            <div className="text-xs text-gray-400">Il cliente la modifica come vuole</div>
+          </div>
+        </div>
+        <Toggle on={!!sv.guida} onChange={(v) => P.setService(client.id, "guida", v)} />
+      </div>
+    </div>
+  );
+}
+
+// =====================================================================
+// LAVANDERIA: gestione pulizie di tutti i clienti + addette
+// =====================================================================
+export function PulizieAdminScreen({ clients }) {
+  const s = P.usePulizie();
+  const [tab, setTab] = useState("calendario");
+  const [openId, setOpenId] = useState(null);
+  const [cleanerOpen, setCleanerOpen] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState({ name: "", email: "", phone: "" });
+  const toAssign = s.cleanings.filter((c) => c.status !== "fatta" && !c.cleanerId);
+  const toPay = P.bonusesOf(s).filter((b) => !b.paid);
+  const activeClients = clients.filter((c) => s.services[c.id]?.pulizie);
+  const cleanerName = (id) => s.cleaners.find((c) => c.id === id)?.name;
+  const open = openId && s.cleanings.find((c) => c.id === openId);
+  if (open) return <AdminCleaningDetail cleaning={open} clients={clients} onBack={() => setOpenId(null)} />;
+  const clOpen = cleanerOpen && s.cleaners.find((c) => c.id === cleanerOpen);
+  if (clOpen) {
+    return (
+      <div className="px-6 pt-5 pb-8">
+        <Header title={clOpen.name} subtitle={`${clOpen.email} · ${clOpen.phone}`} onBack={() => setCleanerOpen(null)} />
+        <HoursPanel cleanerId={clOpen.id} admin />
+      </div>
+    );
+  }
+
+  return (
+    <div className="px-6 pt-5 pb-8">
+      <Header title="Pulizie" subtitle={`${activeClients.length} clienti con servizio attivo`} />
+      {(toAssign.length > 0 || toPay.length > 0) && (
+        <div className="space-y-2 mb-4">
+          {toAssign.length > 0 && (
+            <button onClick={() => { setTab("calendario"); setOpenId([...toAssign].sort((a, b) => a.date.localeCompare(b.date))[0].id); }} className="w-full border border-rose-200 bg-rose-50 rounded-2xl p-3 flex items-center gap-3 text-left">
+              <span className="w-8 h-8 rounded-full bg-rose-600 text-white flex items-center justify-center text-sm font-bold">{toAssign.length}</span>
+              <span className="flex-1 text-sm font-bold text-rose-800">{toAssign.length === 1 ? "Pulizia da assegnare" : "Pulizie da assegnare"}</span>
+              <ChevronRight size={18} className="text-rose-500" />
+            </button>
+          )}
+          {toPay.length > 0 && (
+            <button onClick={() => setTab("impostazioni")} className="w-full border border-amber-200 bg-amber-50 rounded-2xl p-3 flex items-center gap-3 text-left">
+              <span className="w-8 h-8 rounded-full bg-amber-500 text-white flex items-center justify-center"><Gift size={16} /></span>
+              <span className="flex-1 text-sm font-bold text-amber-800">Premi da pagare: {toPay.reduce((t, b) => t + b.amount, 0)} €</span>
+              <ChevronRight size={18} className="text-amber-600" />
+            </button>
+          )}
+        </div>
+      )}
+      <Tabs
+        items={[
+          { key: "calendario", label: "Calendario" },
+          { key: "addette", label: "Addette" },
+          { key: "impostazioni", label: `Impostazioni${toPay.length ? " · premi" : ""}` },
+        ]}
+        active={tab}
+        onChange={setTab}
+      />
+
+      {tab === "calendario" && (
+        <TurniCalendar cleanings={s.cleanings} apt={(id) => s.apartments.find((a) => a.id === id)} onOpen={setOpenId} variant="gestione" cleanerName={cleanerName} />
+      )}
+
+      {tab === "addette" && (
+        <>
+          {s.cleaners.map((cl) => {
+            const st = P.cleanerStats(s, cl.id);
+            const b = P.bonusesOf(s, cl.id);
+            const due = b.filter((x) => !x.paid).reduce((t, x) => t + x.amount, 0);
+            const upcoming = s.cleanings.filter((c) => c.status !== "fatta" && (c.cleanerId === cl.id || (c.helpers || []).some((h) => h.cleanerId === cl.id))).length;
+            return (
+              <Card key={cl.id} onClick={() => setCleanerOpen(cl.id)}>
+                <div className="flex items-center gap-3">
+                  <Avatar name={cl.name} />
+                  <div className="flex-1">
+                    <div className="font-bold text-gray-900">{cl.name}</div>
+                    <div className="text-xs text-gray-500">{upcoming} turni in programma</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-bold text-gray-900 flex items-center gap-1 justify-end">
+                      {st.count ? fmtAvg(st.avg) : "—"} <Star size={14} className="text-amber-400 fill-amber-400" />
+                    </div>
+                    <div className="text-[11px] text-gray-500">{st.count} valutazioni</div>
+                  </div>
+                </div>
+                <div className="flex gap-2 mt-3 text-xs">
+                  <span className="flex-1 bg-gray-50 rounded-lg px-2.5 py-1.5 text-gray-700">Ore {monthName(monthOf()).split(" ")[0]}: <b>{hm(P.hoursFor(s, cl.id, monthOf()).totalMin)}</b></span>
+                  <span className="flex-1 bg-gray-50 rounded-lg px-2.5 py-1.5 text-gray-700">Premi: <b>{b.reduce((t, x) => t + x.amount, 0)} €</b></span>
+                  <span className={`flex-1 rounded-lg px-2.5 py-1.5 ${due ? "bg-amber-50 text-amber-800" : "bg-gray-50 text-gray-700"}`}>Da pagare: <b>{due} €</b></span>
+                </div>
+              </Card>
+            );
+          })}
+          {adding ? (
+            <div className="border border-gray-200 rounded-2xl p-4 space-y-2">
+              <div className="text-sm font-bold text-gray-900">Nuova addetta</div>
+              <Input placeholder="Nome e cognome" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+              <Input placeholder="Email (per l'accesso)" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+              <Input placeholder="Telefono" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+              <p className="text-[11px] text-gray-500">Riceverà un'email per scegliere la password e accedere con il suo account.</p>
+              <div className="flex gap-2 pt-1">
+                <button onClick={() => setAdding(false)} className="flex-1 border border-gray-300 rounded-lg py-2 text-sm font-semibold">Annulla</button>
+                <button onClick={() => { if (!form.name.trim()) return; P.addCleaner(form); setForm({ name: "", email: "", phone: "" }); setAdding(false); }} className="flex-1 bg-gray-900 text-white rounded-lg py-2 text-sm font-semibold">Crea account</button>
+              </div>
+            </div>
+          ) : (
+            <button onClick={() => setAdding(true)} className="w-full border border-dashed border-gray-300 rounded-2xl py-3 text-sm font-semibold text-gray-700 flex items-center justify-center gap-2">
+              <Plus size={16} /> Aggiungi addetta
+            </button>
+          )}
+        </>
+      )}
+
+      {tab === "impostazioni" && (
+        <>
+          <div className="border border-gray-200 rounded-2xl p-4 mb-3 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-bold text-gray-900">Assegnazione automatica</div>
+              <p className="text-xs text-gray-500">Prima l'addetta preferita dell'appartamento; se è già impegnata a quell'ora, l'addetta libera con meno pulizie quel giorno.</p>
+            </div>
+            <Toggle on={s.settings.autoAssign} onChange={(v) => P.setSetting("autoAssign", v)} />
+          </div>
+          <Stepper
+            title="Valutazione dell'host"
+            help="Dopo questo numero di pulizie della stessa addetta, all'host compare la richiesta di valutazione."
+            value={s.settings.reviewEvery}
+            unit="pulizie"
+            onChange={(v) => P.setSetting("reviewEvery", Math.max(1, v))}
+          />
+          <Stepper
+            title="Premio dell'azienda"
+            help="Lo paghi tu all'addetta per ogni valutazione a 5 stelle dell'host."
+            value={s.settings.bonusPerFive}
+            unit="€ per ogni 5 stelle"
+            onChange={(v) => P.setSetting("bonusPerFive", Math.max(0, v))}
+          />
+          <div className="text-xs font-bold text-gray-600 mb-2 mt-5">Premi da pagare</div>
+          {toPay.length === 0 && <p className="text-sm text-gray-500 mb-3">Nessun premio in sospeso.</p>}
+          {toPay.map((b) => (
+            <div key={b.review.id} className="border border-amber-200 bg-amber-50 rounded-2xl p-3 mb-2 flex items-center gap-3">
+              <div className="flex-1">
+                <div className="text-sm font-bold text-gray-900">{cleanerName(b.review.cleanerId)} · {b.amount} €</div>
+                <div className="text-xs text-gray-600">5 stelle da {clients.find((c) => c.id === b.review.clientId)?.name || "host"} · {dayLabel(b.review.date)}</div>
+              </div>
+              <button onClick={() => P.payBonus(b.review.id)} className="bg-gray-900 text-white rounded-lg px-3 py-2 text-xs font-bold">Segna pagato</button>
+            </div>
+          ))}
+          <div className="text-xs font-bold text-gray-600 mb-2 mt-5">Ultime valutazioni</div>
+          {[...s.reviews].sort((x, y) => y.date.localeCompare(x.date)).map((r) => (
+            <div key={r.id} className="border-t border-gray-100 py-3">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-bold text-gray-900">{cleanerName(r.cleanerId)}</span>
+                <span className="flex">{[1, 2, 3, 4, 5].map((n) => <Star key={n} size={13} className={n <= r.rating ? "text-amber-400 fill-amber-400" : "text-gray-300"} />)}</span>
+              </div>
+              <div className="text-xs text-gray-500">{clients.find((c) => c.id === r.clientId)?.name || "Host"} · {dayLabel(r.date)} · Ospiti: {r.guests}</div>
+              {r.note && <div className="text-xs text-gray-700 mt-1">“{r.note}”</div>}
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+const ASSIGNED_BY = {
+  preferita: "Assegnata in automatico (addetta preferita)",
+  auto: "Assegnata in automatico (addetta libera)",
+  lavanderia: "Assegnata da te",
+};
+const HELP_REASONS = ["Pulizia profonda", "Più appartamenti insieme", "Check-in ravvicinato", "Altro"];
+
+function AdminCleaningDetail({ cleaning: c, clients, onBack }) {
+  const s = P.usePulizie();
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [helper, setHelper] = useState("");
+  const [reason, setReason] = useState(HELP_REASONS[0]);
+  const [err, setErr] = useState("");
+  const apt = s.apartments.find((a) => a.id === c.apartmentId);
+  const client = clients.find((x) => x.id === apt.clientId);
+  const busyAt = (id) => s.cleanings.some((x) => x.id !== c.id && x.date === c.date && x.time === c.time && (x.cleanerId === id || (x.helpers || []).some((h) => h.cleanerId === id)));
+  const helpers = c.helpers || [];
+  const candidates = s.cleaners.filter((cl) => cl.id !== c.cleanerId && !helpers.some((h) => h.cleanerId === cl.id));
+  return (
+    <div className="px-6 pt-5 pb-8">
+      <Header title={apt.name} subtitle={`${client?.name || ""} · ${dayLabel(c.date)} · ${c.time} · da ${c.source}`} onBack={onBack} right={<Badge kind={c.status} />} />
+      {c.note && <div className="border border-amber-200 bg-amber-50 rounded-2xl p-3 mb-3 text-sm text-amber-800"><b>Nota dell'host:</b> {c.note}</div>}
+
+      <div className="border border-gray-200 rounded-2xl p-4 mb-3">
+        <div className="text-sm font-bold text-gray-900 mb-2">Addetta</div>
+        <select value={c.cleanerId || ""} onChange={(e) => P.assignCleaner(c.id, e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm bg-white">
+          <option value="">— Scegli addetta —</option>
+          {s.cleaners.map((cl) => <option key={cl.id} value={cl.id}>{cl.name}{busyAt(cl.id) ? " (impegnata a quest'ora)" : ""}</option>)}
+        </select>
+        <p className={`text-xs mt-2 ${c.cleanerId ? "text-gray-600" : "text-rose-700 font-semibold"}`}>
+          {c.cleanerId ? ASSIGNED_BY[c.assignedBy] || "Assegnata" : "Nessuna addetta libera trovata: scegli tu."}
+        </p>
+      </div>
+
+      <div className="border border-gray-200 rounded-2xl p-4 mb-3">
+        <div className="flex items-center justify-between mb-2">
+          <div className="text-sm font-bold text-gray-900">Aiuto</div>
+          <span className="text-xs text-gray-500">{helpers.length ? `${helpers.length} in più` : "Nessuno"}</span>
+        </div>
+        {helpers.map((h) => (
+          <div key={h.cleanerId} className="flex items-center gap-3 py-2 border-t border-gray-100">
+            <Avatar name={s.cleaners.find((x) => x.id === h.cleanerId)?.name || "?"} size="w-8 h-8 text-xs" />
+            <div className="flex-1">
+              <div className="text-sm font-semibold text-gray-900">{s.cleaners.find((x) => x.id === h.cleanerId)?.name}</div>
+              <div className="text-xs text-gray-500">{h.reason}</div>
+            </div>
+            <button onClick={() => P.removeHelper(c.id, h.cleanerId)} className="text-xs font-semibold text-rose-600">Togli</button>
+          </div>
+        ))}
+        {helpOpen ? (
+          <div className="border-t border-gray-100 pt-3 mt-1 space-y-3">
+            <select value={helper} onChange={(e) => { setHelper(e.target.value); setErr(""); }} className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm bg-white">
+              <option value="">— Chi aiuta? —</option>
+              {candidates.map((cl) => <option key={cl.id} value={cl.id}>{cl.name}{busyAt(cl.id) ? " (impegnata a quest'ora)" : ""}</option>)}
+            </select>
+            <div className="grid grid-cols-2 gap-2">
+              {HELP_REASONS.map((r) => (
+                <button key={r} onClick={() => setReason(r)} className={`rounded-xl border px-2 py-2 text-xs font-semibold ${reason === r ? "bg-gray-900 border-gray-900 text-white" : "border-gray-300 text-gray-800"}`}>{r}</button>
+              ))}
+            </div>
+            {err && <p className="text-sm text-rose-600">{err}</p>}
+            <div className="flex gap-2">
+              <button onClick={() => setHelpOpen(false)} className="flex-1 border border-gray-300 rounded-lg py-2.5 text-sm font-semibold">Annulla</button>
+              <button onClick={() => { if (!helper) return setErr("Scegli chi aiuta."); P.addHelper(c.id, helper, reason); setHelper(""); setHelpOpen(false); }} className="flex-1 bg-gray-900 text-white rounded-lg py-2.5 text-sm font-bold">Aggiungi</button>
+            </div>
+          </div>
+        ) : (
+          candidates.length > 0 && c.status !== "fatta" && (
+            <button onClick={() => setHelpOpen(true)} className="w-full border border-gray-300 rounded-xl py-2.5 mt-2 text-sm font-semibold text-gray-800 flex items-center justify-center gap-2"><Plus size={15} /> Aggiungi aiuto</button>
+          )
+        )}
+      </div>
+
+
+    </div>
+  );
+}
+
+function Stepper({ title, help, value, unit, onChange }) {
+  return (
+    <div className="border border-gray-200 rounded-2xl p-4 mb-3">
+      <div className="text-sm font-bold text-gray-900">{title}</div>
+      <p className="text-xs text-gray-500 mb-3">{help}</p>
+      <div className="flex items-center justify-between">
+        <button onClick={() => onChange(value - 1)} className="w-10 h-10 rounded-full border border-gray-300 text-lg font-bold" aria-label="Diminuisci">−</button>
+        <div className="text-center">
+          <div className="text-2xl font-bold text-gray-900">{value}</div>
+          <div className="text-xs text-gray-600">{unit}</div>
+        </div>
+        <button onClick={() => onChange(value + 1)} className="w-10 h-10 rounded-full border border-gray-300 text-lg font-bold" aria-label="Aumenta">+</button>
+      </div>
+    </div>
+  );
+}
+
+// =====================================================================
+// HOST: valutazione periodica dell'addetta (ogni N pulizie, all'accesso)
+// =====================================================================
+const GUEST_FEEDBACK = ["Molto soddisfatti", "Soddisfatti", "Qualche lamentela", "Lamentele frequenti"];
+export function RatingPrompt({ client }) {
+  const s = P.usePulizie();
+  const [value, setValue] = useState(0);
+  const [guests, setGuests] = useState("");
+  const [note, setNote] = useState("");
+  const [err, setErr] = useState("");
+  const [thanks, setThanks] = useState(null);
+  if (!s.services[client.id]?.pulizie) return null;
+  if (thanks) {
+    const cl = thanks;
+    return (
+      <div className="absolute inset-0 z-30 bg-black/40 flex items-end">
+        <div className="bg-white w-full rounded-t-3xl p-6 pb-7 text-center">
+          <div className="w-14 h-14 rounded-full bg-amber-50 text-amber-500 flex items-center justify-center mx-auto mb-3"><Heart size={26} /></div>
+          <div className="text-lg font-bold text-gray-900">Grazie per le 5 stelle!</div>
+          <p className="text-sm text-gray-600 mt-2 mb-5 px-2">
+            Una mancia a {cl.name.split(" ")[0]}, anche piccola, sarebbe molto gradita per mantenere alto il servizio.
+          </p>
+          {cl.tipLinks.map((l) => (
+            <a key={l.id} href={l.url.startsWith("http") ? l.url : "#"} target="_blank" rel="noreferrer" onClick={() => P.tipLinkOpened(cl.id, l.label, client.name)} className="block w-full border border-gray-300 rounded-xl py-3 text-sm font-bold text-gray-900 mb-2">
+              Lascia una mancia con {l.label}
+            </a>
+          ))}
+          <button onClick={() => setThanks(null)} className="w-full text-sm text-gray-600 font-semibold mt-2 py-2">Non ora</button>
+        </div>
+      </div>
+    );
+  }
+  if (s.ratingSnoozed[client.id]) return null;
+  const pend = P.pendingReview(s, client.id);
+  if (!pend) return null;
+  const cleaner = pend.cleaner;
+  const submit = () => {
+    if (!value) return setErr("Scegli da 1 a 5 stelle.");
+    if (!guests) return setErr("Indica cosa dicono gli ospiti.");
+    P.addReview({ clientId: client.id, clientName: client.name, cleanerId: cleaner.id, rating: value, guests, note, covered: pend.count });
+    if (value === 5 && cleaner.tipLinks.length) setThanks(cleaner);
+    setValue(0); setGuests(""); setNote(""); setErr("");
+  };
+  return (
+    <div className="absolute inset-0 z-30 bg-black/40 flex items-end">
+      <div className="bg-white w-full rounded-t-3xl p-6 pb-7 max-h-full overflow-y-auto">
+        <div className="flex items-center gap-3 mb-4">
+          <Avatar name={cleaner.name} size="w-12 h-12 text-base" />
+          <div className="flex-1">
+            <div className="font-bold text-gray-900">Come ti stai trovando con {cleaner.name.split(" ")[0]}?</div>
+            <div className="text-xs text-gray-500">Ha completato {pend.count} pulizie per te dall'ultima valutazione</div>
+          </div>
+        </div>
+        <Stars value={value} onChange={(v) => { setValue(v); setErr(""); }} size={34} />
+        <div className="text-sm font-bold text-gray-900 mt-5 mb-2">Cosa dicono gli ospiti delle pulizie?</div>
+        <div className="grid grid-cols-2 gap-2 mb-3">
+          {GUEST_FEEDBACK.map((g) => (
+            <button key={g} onClick={() => { setGuests(g); setErr(""); }} className={`rounded-xl border px-2 py-2.5 text-sm font-semibold ${guests === g ? "bg-gray-900 border-gray-900 text-white" : "border-gray-300 text-gray-800"}`}>{g}</button>
+          ))}
+        </div>
+        <TextArea placeholder="Vuoi aggiungere qualcosa? (facoltativo)" value={note} onChange={(e) => setNote(e.target.value)} />
+        {err && <p className="text-sm text-rose-600 mt-2">{err}</p>}
+        <button onClick={submit} className="w-full rounded-xl py-3.5 font-bold bg-gray-900 text-white mt-4">Invia valutazione</button>
+        <button onClick={() => P.snoozeRating(client.id)} className="w-full text-sm text-gray-600 font-semibold mt-2 py-2">Più tardi</button>
+      </div>
+    </div>
+  );
+}
+
+// =====================================================================
+// HOST: sezione Pulizie
+// =====================================================================
+export function PulizieHostScreen({ client }) {
+  const s = P.usePulizie();
+  const [tab, setTab] = useState("calendario");
+  const [aptId, setAptId] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [detailId, setDetailId] = useState(null);
+  const myApts = s.apartments.filter((a) => a.clientId === client.id);
+  const ids = myApts.map((a) => a.id);
+  const mine = s.cleanings.filter((c) => ids.includes(c.apartmentId));
+  const cleanerName = (id) => s.cleaners.find((c) => c.id === id)?.name;
+
+  const detail = detailId && s.cleanings.find((c) => c.id === detailId);
+  if (detail) return <CleaningDetail cleaning={detail} onBack={() => setDetailId(null)} />;
+  if (aptId) return <ApartmentSettings apt={s.apartments.find((a) => a.id === aptId)} cleaners={s.cleaners} onBack={() => setAptId(null)} />;
+
+  return (
+    <div className="px-6 pt-5 pb-8 relative">
+      <Header title="Pulizie" subtitle="Generate dai calendari dei tuoi annunci" />
+      <Tabs items={[{ key: "calendario", label: "Calendario" }, { key: "impostazioni", label: "Impostazioni" }]} active={tab} onChange={setTab} />
+
+      {tab === "calendario" && (
+        <>
+          <button onClick={() => setAdding(true)} className="w-full border border-gray-300 rounded-xl py-2.5 mb-4 text-sm font-semibold text-gray-800 flex items-center justify-center gap-2">
+            <Plus size={16} /> Aggiungi pulizia (prenotazione diretta)
+          </button>
+          <TurniCalendar cleanings={mine} apt={(id) => s.apartments.find((a) => a.id === id)} onOpen={setDetailId} variant="gestione" cleanerName={cleanerName} />
+          <p className="text-[11px] text-gray-500 text-center mt-3 flex items-center justify-center gap-1"><RefreshCw size={12} /> Calendari aggiornati ogni 30 minuti</p>
+        </>
+      )}
+
+      {tab === "impostazioni" && (
+        <>
+          <div className="text-xs font-bold text-gray-600 mb-2">I tuoi appartamenti</div>
+          {myApts.map((a) => {
+            const links = P.activeLinks(a);
+            const cm = a.icalLinks.some(P.isChannelManager);
+            return (
+              <Card key={a.id} onClick={() => setAptId(a.id)}>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="font-bold text-gray-900">{a.name}</div>
+                    <div className="text-xs text-gray-500">{cm ? "Collegato al channel manager" : `${links.length} calendari collegati`} · check-out {a.checkoutTime}</div>
+                  </div>
+                  <ChevronRight size={18} className="text-gray-400" />
+                </div>
+              </Card>
+            );
+          })}
+          <button
+            onClick={() => setAptId(P.addApartment(client.id, `Appartamento ${myApts.length + 1}`))}
+            className="w-full border border-dashed border-gray-300 rounded-2xl py-3 text-sm font-semibold text-gray-700 flex items-center justify-center gap-2"
+          >
+            <Plus size={16} /> Aggiungi appartamento
+          </button>
+        </>
+      )}
+
+      {adding && <ManualCleaningSheet apartments={myApts} onClose={() => setAdding(false)} />}
+    </div>
+  );
+}
+
+function CleaningDetail({ cleaning: c, onBack }) {
+  const s = P.usePulizie();
+  const apt = s.apartments.find((a) => a.id === c.apartmentId);
+  const cleaner = s.cleaners.find((x) => x.id === c.cleanerId);
+  const kind = badgeKind(c);
+  return (
+    <div className="px-6 pt-5 pb-8">
+      <Header title={apt.name} subtitle={`${dayLabel(c.date)} · ${c.time} · da ${c.source}`} onBack={onBack} right={<Badge kind={kind} />} />
+      <div className="border border-gray-200 rounded-2xl p-4 mb-3 flex items-center gap-3">
+        {cleaner ? <Avatar name={cleaner.name} /> : <div className="w-10 h-10 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center"><User size={18} /></div>}
+        <div className="flex-1">
+          <div className="font-bold text-gray-900">{cleaner ? cleaner.name : "Nessuna addetta"}</div>
+          <div className="text-xs text-gray-500">
+            {c.status === "fatta" ? `Pulizia completata in ${Math.floor(c.durationMin / 60)}h ${c.durationMin % 60}m` : cleaner ? `Turno ${apt.cleaningFrom}–${apt.cleaningTo}` : "La lavanderia sta assegnando la pulizia"}
+          </div>
+        </div>
+      </div>
+      {(c.helpers || []).length > 0 && (
+        <div className="border border-gray-200 rounded-2xl p-4 mb-3">
+          <div className="text-sm font-bold text-gray-900 mb-2">Con l'aiuto di</div>
+          {c.helpers.map((h) => (
+            <div key={h.cleanerId} className="text-sm text-gray-700">{s.cleaners.find((x) => x.id === h.cleanerId)?.name} · <span className="text-gray-500">{h.reason}</span></div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ManualCleaningSheet({ apartments, onClose }) {
+  const [f, setF] = useState({ apartmentId: apartments[0]?.id || "", date: P.todayISO(), time: apartments[0]?.cleaningFrom || "10:00", note: "" });
+  const [err, setErr] = useState("");
+  const save = () => {
+    if (!f.apartmentId || !f.date) return setErr("Scegli appartamento e data.");
+    P.addManualCleaning(f);
+    onClose();
+  };
+  return (
+    <div className="fixed inset-0 z-40 bg-black/40 flex items-end justify-center">
+      <div className="bg-white w-full max-w-md rounded-t-3xl p-6">
+        <div className="flex items-center justify-between mb-1">
+          <div className="font-bold text-gray-900 text-lg">Aggiungi pulizia</div>
+          <button onClick={onClose} aria-label="Chiudi"><X size={20} className="text-gray-500" /></button>
+        </div>
+        <p className="text-xs text-gray-500 mb-4">Per prenotazioni dirette o da canali senza calendario collegato.</p>
+        <label className="block text-xs font-bold text-gray-700 mb-1.5">Appartamento</label>
+        <select value={f.apartmentId} onChange={(e) => setF({ ...f, apartmentId: e.target.value })} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white mb-3">
+          {apartments.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+        <div className="grid grid-cols-2 gap-3 mb-3">
+          <label className="text-xs font-bold text-gray-700">Giorno del check-out<Input type="date" value={f.date} onChange={(e) => { setF({ ...f, date: e.target.value }); setErr(""); }} /></label>
+          <label className="text-xs font-bold text-gray-700">Inizio pulizia<Input type="time" value={f.time} onChange={(e) => setF({ ...f, time: e.target.value })} /></label>
+        </div>
+        <label className="block text-xs font-bold text-gray-700 mb-1.5">Nota per l'addetta</label>
+        <Input placeholder="Es. 4 ospiti, aggiungere un letto singolo" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} />
+        {err && <p className="text-sm text-rose-600 mt-2">{err}</p>}
+        <button onClick={save} className="w-full bg-gray-900 text-white rounded-xl py-3 font-bold mt-4">Aggiungi pulizia</button>
+      </div>
+    </div>
+  );
+}
+
+function ApartmentSettings({ apt, cleaners, onBack }) {
+  const [newLink, setNewLink] = useState("");
+  const up = (f) => P.updateApartment(apt.id, f);
+  const platformOf = (url) => {
+    const u = url.toLowerCase();
+    if (u.includes("airbnb")) return "Airbnb";
+    if (u.includes("booking.com")) return "Booking";
+    if (u.includes("vrbo") || u.includes("homeaway")) return "Vrbo";
+    const cm = ["smoobu", "beds24", "octorate", "krossbooking", "hostaway", "lodgify", "guesty", "hospitable", "avantio", "rentalsunited"].find((x) => u.includes(x));
+    return cm ? `Channel manager (${cm[0].toUpperCase() + cm.slice(1)})` : "Altro calendario";
+  };
+  return (
+    <div className="px-6 pt-5 pb-8">
+      <Header title={apt.name} subtitle="Impostazioni pulizie" onBack={onBack} />
+      <div className="border border-gray-200 rounded-2xl p-4 mb-4 space-y-2">
+        <div className="text-sm font-bold text-gray-900">Nome e indirizzo</div>
+        <Input value={apt.name} onChange={(e) => up({ name: e.target.value })} />
+        <Input value={apt.address} placeholder="Indirizzo" onChange={(e) => up({ address: e.target.value })} />
+      </div>
+      <div className="border border-gray-200 rounded-2xl p-4 mb-4">
+        <div className="text-sm font-bold text-gray-900 mb-1">Calendari iCal</div>
+        <p className="text-xs text-gray-500 mb-3">Se usi un channel manager basta il suo link di esportazione iCal: contiene tutte le prenotazioni, anche quelle dirette. Altrimenti aggiungi un link per ogni portale. Ogni check-out crea una pulizia, senza doppioni.</p>
+        {apt.icalLinks.some(P.isChannelManager) && (
+          <div className="text-xs text-emerald-800 bg-emerald-50 rounded-xl px-3 py-2 mb-2">Channel manager collegato: le pulizie arrivano solo da lì. Gli altri link vengono ignorati.</div>
+        )}
+        {apt.icalLinks.map((l) => {
+          const used = P.activeLinks(apt).includes(l);
+          return (
+          <div key={l.id} className={`flex items-center gap-2 py-1.5 text-sm ${used ? "" : "opacity-50"}`}>
+            {used ? <Check size={15} className="text-emerald-600 shrink-0" /> : <X size={15} className="text-gray-400 shrink-0" />}
+            <span className="font-semibold text-gray-800">{l.platform}{!used && <span className="font-normal text-gray-500"> · ignorato</span>}</span>
+            <span className="text-xs text-gray-400 truncate flex-1">{l.url}</span>
+            <button onClick={() => up({ icalLinks: apt.icalLinks.filter((x) => x.id !== l.id) })} aria-label="Togli link"><Trash2 size={14} className="text-gray-400" /></button>
+          </div>
+          );
+        })}
+        <div className="flex gap-2 mt-2">
+          <Input placeholder="https://…/calendar.ics" value={newLink} onChange={(e) => setNewLink(e.target.value)} />
+          <button
+            onClick={() => {
+              if (!newLink.trim()) return;
+              up({ icalLinks: [...apt.icalLinks, { id: `i${Date.now()}`, platform: platformOf(newLink), url: newLink.trim() }] });
+              setNewLink("");
+              P.syncIcal(apt.id);
+            }}
+            className="bg-gray-900 text-white rounded-lg px-3 text-sm font-semibold shrink-0"
+          >
+            Aggiungi
+          </button>
+        </div>
+        <button onClick={() => P.syncIcal(apt.id)} className="text-xs font-semibold text-gray-500 mt-3 flex items-center gap-1"><RefreshCw size={12} /> Aggiorna ora</button>
+      </div>
+      <div className="border border-gray-200 rounded-2xl p-4 mb-4 space-y-3">
+        <div className="text-sm font-bold text-gray-900">Dopo ogni check-out</div>
+        <div className="grid grid-cols-3 gap-2 text-xs text-gray-500">
+          <label>Check-out<Input type="time" value={apt.checkoutTime} onChange={(e) => up({ checkoutTime: e.target.value })} /></label>
+          <label>Pulizia dalle<Input type="time" value={apt.cleaningFrom} onChange={(e) => up({ cleaningFrom: e.target.value })} /></label>
+          <label>alle<Input type="time" value={apt.cleaningTo} onChange={(e) => up({ cleaningTo: e.target.value })} /></label>
+        </div>
+        <label className="block text-xs text-gray-500">Kit biancheria standard
+          <Input value={apt.kit} onChange={(e) => up({ kit: e.target.value })} />
+        </label>
+        <div className="flex items-center justify-between">
+          <div className="text-sm text-gray-800">Aggiungi il kit alla consegna di biancheria</div>
+          <Toggle on={apt.autoOrder} onChange={(v) => up({ autoOrder: v })} />
+        </div>
+      </div>
+      <div className="border border-gray-200 rounded-2xl p-4 mb-4">
+        <div className="text-sm font-bold text-gray-900 mb-2">Addetta preferita</div>
+        <select value={apt.preferredCleanerId || ""} onChange={(e) => up({ preferredCleanerId: e.target.value || null })} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white">
+          <option value="">Decide la lavanderia</option>
+          {cleaners.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        <p className="text-[11px] text-gray-400 mt-2">Prezzo concordato: {apt.price} € a pulizia</p>
+      </div>
+    </div>
+  );
+}
+
+// =====================================================================
+// HOST: Guida ospiti (modificabile)
+// =====================================================================
+const SECTION_ICONS = { key: KeyRound, wifi: Wifi, temp: Thermometer, trash: Trash2, out: LogOut, info: Info, car: Car };
+function SectionIcon({ name, size = 18, className = "" }) {
+  const I = SECTION_ICONS[name] || Info;
+  return <I size={size} className={className} />;
+}
+
+const GUIDE_GROUPS = [
+  { key: "benvenuto", title: "Benvenuto e PIN", icon: BookOpen, hint: "Il primo messaggio che l'ospite legge e il codice per le sezioni protette." },
+  { key: "sections", title: "Informazioni sulla casa", icon: Info, hint: "Accesso, Wi-Fi, riscaldamento, spazzatura… L'ospite le vede come riquadri nella pagina iniziale." },
+  { key: "services", title: "Servizi a pagamento", icon: Car, hint: "L'ospite invia la richiesta, tu confermi e mandi il link di pagamento." },
+  { key: "places", title: "Locali consigliati", icon: Utensils, hint: "Ristoranti e bar con link a Google Maps (foto e menu) ed eventuali sconti." },
+  { key: "emergency", title: "Numeri di emergenza", icon: Phone, hint: "L'ospite vede solo il numero della fascia oraria in corso." },
+];
+
+function summaryOf(key, g) {
+  if (key === "benvenuto") return g.pin ? `PIN ${g.pin}` : "PIN non impostato";
+  const list = g[key] || [];
+  if (list.length === 0) return "Vuoto";
+  if (key === "sections") return list.map((x) => x.title).join(", ");
+  if (key === "services") return list.map((x) => x.name.split(" (")[0]).join(", ");
+  if (key === "places") return list.map((x) => x.name).join(", ");
+  if (key === "emergency") return list.map((x) => `${x.from}–${x.to}`).join(" · ");
+  return "";
+}
+
+function GroupRow({ icon: I, title, summary, count, badge, onClick }) {
+  return (
+    <button onClick={onClick} className="w-full flex items-center gap-3 px-4 py-3.5 text-left border-t border-gray-100 first:border-t-0">
+      <span className="w-10 h-10 rounded-xl bg-gray-100 text-gray-800 flex items-center justify-center shrink-0"><I size={18} /></span>
+      <span className="flex-1 min-w-0">
+        <span className="flex items-center gap-2">
+          <span className="text-sm font-bold text-gray-900">{title}</span>
+          {count != null && <span className="text-[11px] font-semibold text-gray-500 bg-gray-100 rounded-full px-1.5">{count}</span>}
+          {badge ? <span className="text-[11px] font-semibold text-white bg-rose-600 rounded-full px-1.5">{badge} nuove</span> : null}
+        </span>
+        <span className="block text-xs text-gray-500 truncate mt-0.5">{summary}</span>
+      </span>
+      <ChevronRight size={18} className="text-gray-300 shrink-0" />
+    </button>
+  );
+}
+
+function SubPage({ title, hint, onBack, children, addLabel, onAdd }) {
+  return (
+    <div className="flex flex-col h-full">
+      <div className="flex-1 overflow-y-auto px-6 pt-5 pb-6">
+        <Header title={title} onBack={onBack} />
+        {hint && <div className="text-xs text-gray-500 bg-gray-50 rounded-xl px-3 py-2.5 mb-4 flex gap-2"><Info size={14} className="shrink-0 mt-0.5" />{hint}</div>}
+        {children}
+      </div>
+      {onAdd && (
+        <div className="px-6 py-3 border-t border-gray-100">
+          <button onClick={onAdd} className="w-full bg-gray-900 text-white rounded-xl py-3 text-sm font-bold flex items-center justify-center gap-2"><Plus size={16} /> {addLabel}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ItemRow({ leading, title, meta, sub, tag, onEdit, onUp, onDown }) {
+  return (
+    <div className="border border-gray-200 rounded-2xl mb-2.5 flex items-stretch overflow-hidden">
+      <button onClick={onEdit} className="flex-1 min-w-0 flex items-center gap-3 p-3.5 text-left">
+        {leading}
+        <span className="flex-1 min-w-0">
+          <span className="flex items-center justify-between gap-2">
+            <span className="text-sm font-bold text-gray-900 truncate">{title}</span>
+            {meta && <span className="text-sm font-bold text-gray-900 shrink-0">{meta}</span>}
+          </span>
+          {sub && <span className="block text-xs text-gray-500 truncate mt-0.5">{sub}</span>}
+          {tag && <span className="inline-block mt-1.5">{tag}</span>}
+        </span>
+      </button>
+      {(onUp || onDown) && (
+        <span className="flex flex-col border-l border-gray-100">
+          <button onClick={onUp} disabled={!onUp} className="flex-1 px-2.5 text-gray-400 disabled:opacity-30" aria-label="Sposta su"><ChevronRight size={15} className="-rotate-90" /></button>
+          <button onClick={onDown} disabled={!onDown} className="flex-1 px-2.5 text-gray-400 disabled:opacity-30 border-t border-gray-100" aria-label="Sposta giù"><ChevronRight size={15} className="rotate-90" /></button>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function EmptyState({ text }) {
+  return <p className="text-sm text-gray-400 text-center py-8">{text}</p>;
+}
+
+export function GuidaHostScreen({ client }) {
+  const s = P.usePulizie();
+  const myApts = s.apartments.filter((a) => a.clientId === client.id);
+  const single = myApts.length === 1;
+  const [aptId, setAptId] = useState(single ? myApts[0].id : null);
+  const [page, setPage] = useState(null);
+  const [editing, setEditing] = useState(null);
+  if (myApts.length === 0) {
+    return (
+      <div className="px-6 pt-5">
+        <Header title="Guida ospiti" />
+        <EmptyState text="Aggiungi prima un appartamento nella sezione Pulizie." />
+      </div>
+    );
+  }
+  if (!aptId) {
+    return (
+      <div className="px-6 pt-5 pb-8">
+        <Header title="Guida ospiti" subtitle="Una guida per ogni appartamento. Scegli quale modificare." />
+        {myApts.map((a) => {
+          const gg = { ...P.emptyGuide(), ...(s.guides[a.id] || {}) };
+          const dn = [gg.welcome && gg.pin, gg.sections.length, gg.services.length, gg.places.length, gg.emergency.length].filter(Boolean).length;
+          const nr = s.requests.filter((r) => r.apartmentId === a.id && r.status === "nuova").length;
+          return (
+            <button key={a.id} onClick={() => { setAptId(a.id); setPage(null); }} className="w-full text-left border border-gray-200 rounded-2xl p-4 mb-3">
+              <div className="flex items-center gap-3">
+                <span className="w-11 h-11 rounded-xl bg-gray-900 text-white flex items-center justify-center shrink-0"><BookOpen size={20} /></span>
+                <span className="flex-1 min-w-0">
+                  <span className="flex items-center gap-2">
+                    <span className="font-bold text-gray-900">{a.name}</span>
+                    {nr > 0 && <span className="text-[11px] font-semibold text-white bg-rose-600 rounded-full px-1.5">{nr} nuove</span>}
+                  </span>
+                  <span className="block text-xs text-gray-500 truncate">{a.address || "Indirizzo non inserito"}</span>
+                </span>
+                <ChevronRight size={18} className="text-gray-300" />
+              </div>
+              <div className="flex items-center gap-2 mt-3">
+                <div className="flex-1 h-1.5 bg-gray-100 rounded-full overflow-hidden"><div className={`h-full ${dn === 5 ? "bg-emerald-500" : "bg-amber-400"}`} style={{ width: `${(dn / 5) * 100}%` }} /></div>
+                <span className="text-[11px] text-gray-500 shrink-0">{dn === 0 ? "Da creare" : dn === 5 ? "Completa" : `${dn}/5 completate`}</span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+  const apt = s.apartments.find((a) => a.id === aptId);
+  const g = { ...P.emptyGuide(), ...(s.guides[aptId] || {}) };
+  const save = (f) => P.updateGuide(aptId, f);
+  const requests = s.requests.filter((r) => r.apartmentId === aptId);
+  const newReq = requests.filter((r) => r.status === "nuova");
+  const move = (list, i, d) => {
+    const arr = [...g[list]];
+    [arr[i], arr[i + d]] = [arr[i + d], arr[i]];
+    save({ [list]: arr });
+  };
+  const back = () => setPage(null);
+
+  if (editing) return <EditItem kind={editing.kind} item={editing.item} guide={g} onSave={save} onClose={() => setEditing(null)} />;
+
+  if (page === "qr") {
+    return (
+      <SubPage title="QR code" hint="Stampali e lasciali nell'appartamento, per esempio sul tavolo o vicino alla porta." onBack={back}>
+        <QrBox url={guestUrl(aptId)} title="Guida ospiti" subtitle="Apre la guida completa dell'appartamento" />
+        <QrBox url={tipsUrl(aptId)} title="Mance" subtitle="Apre direttamente la pagina mance dell'ultima addetta" />
+      </SubPage>
+    );
+  }
+
+  const group = GUIDE_GROUPS.find((x) => x.key === page);
+  if (page === "benvenuto") {
+    return (
+      <SubPage title={group.title} hint={group.hint} onBack={back}>
+        <Field label="Messaggio di benvenuto"><TextArea value={g.welcome} onChange={(e) => save({ welcome: e.target.value })} /></Field>
+        <Field label="PIN per le sezioni protette" help="Mandalo all'ospite nel messaggio di Airbnb o Booking. Cambialo ogni tanto.">
+          <Input value={g.pin} maxLength={6} inputMode="numeric" className="tracking-widest text-lg" onChange={(e) => save({ pin: e.target.value.replace(/\D/g, "") })} />
+        </Field>
+      </SubPage>
+    );
+  }
+  if (page === "sections") {
+    return (
+      <SubPage title={group.title} hint={group.hint} onBack={back} addLabel="Aggiungi informazione" onAdd={() => setEditing({ kind: "section", item: null })}>
+        {g.sections.length === 0 && <EmptyState text="Nessuna informazione ancora." />}
+        {g.sections.map((sec, i) => (
+          <ItemRow
+            key={sec.id}
+            leading={<span className="w-9 h-9 rounded-lg bg-gray-100 flex items-center justify-center shrink-0"><SectionIcon name={sec.icon} size={17} className="text-gray-700" /></span>}
+            title={sec.title}
+            sub={sec.text.replace(/\n/g, " · ")}
+            tag={(sec.locked || sec.video || sec.videoFile) && (
+              <span className="flex gap-1.5">
+                {sec.locked && <span className="text-[11px] font-semibold bg-amber-50 text-amber-700 rounded-full px-2 py-0.5 flex items-center gap-1"><Lock size={10} /> Con PIN</span>}
+                {(sec.video || sec.videoFile) && <span className="text-[11px] font-semibold bg-blue-50 text-blue-700 rounded-full px-2 py-0.5">Video</span>}
+              </span>
+            )}
+            onEdit={() => setEditing({ kind: "section", item: sec })}
+            onUp={i > 0 ? () => move("sections", i, -1) : null}
+            onDown={i < g.sections.length - 1 ? () => move("sections", i, 1) : null}
+          />
+        ))}
+        {g.sections.length > 1 && <p className="text-[11px] text-gray-400 text-center mt-1">Usa le frecce per scegliere l'ordine dei riquadri.</p>}
+      </SubPage>
+    );
+  }
+  if (page === "services") {
+    return (
+      <SubPage title={group.title} hint={group.hint} onBack={back} addLabel="Aggiungi servizio" onAdd={() => setEditing({ kind: "service", item: null })}>
+        {g.services.length === 0 && <EmptyState text="Nessun servizio ancora." />}
+        {g.services.map((v, i) => (
+          <ItemRow key={v.id} title={v.name} meta={`${v.price} €`} sub={v.note}
+            onEdit={() => setEditing({ kind: "service", item: v })}
+            onUp={i > 0 ? () => move("services", i, -1) : null}
+            onDown={i < g.services.length - 1 ? () => move("services", i, 1) : null} />
+        ))}
+      </SubPage>
+    );
+  }
+  if (page === "places") {
+    return (
+      <SubPage title={group.title} hint={group.hint} onBack={back} addLabel="Aggiungi locale" onAdd={() => setEditing({ kind: "place", item: null })}>
+        {g.places.length === 0 && <EmptyState text="Nessun locale ancora." />}
+        {g.places.map((p, i) => (
+          <ItemRow key={p.id}
+            leading={<span className="w-9 h-9 rounded-lg bg-gray-100 flex items-center justify-center shrink-0"><MapPin size={17} className="text-gray-700" /></span>}
+            title={p.name} meta={<span className="text-xs font-semibold text-gray-400">{p.distance}</span>} sub={p.desc}
+            tag={p.discount && <span className="text-[11px] font-semibold bg-emerald-50 text-emerald-700 rounded-full px-2 py-0.5">{p.discount}</span>}
+            onEdit={() => setEditing({ kind: "place", item: p })}
+            onUp={i > 0 ? () => move("places", i, -1) : null}
+            onDown={i < g.places.length - 1 ? () => move("places", i, 1) : null} />
+        ))}
+      </SubPage>
+    );
+  }
+  if (page === "emergency") {
+    const em = g.emergency.length ? currentEmergency(g.emergency) : null;
+    return (
+      <SubPage title={group.title} hint={group.hint} onBack={back} addLabel="Aggiungi fascia oraria" onAdd={() => setEditing({ kind: "emergency", item: null })}>
+        {g.emergency.length === 0 && <EmptyState text="Nessun numero ancora." />}
+        {g.emergency.map((e) => (
+          <ItemRow key={e.id}
+            leading={<span className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${em?.id === e.id ? "bg-rose-600 text-white" : "bg-gray-100 text-gray-700"}`}><Clock size={17} /></span>}
+            title={`${e.from} – ${e.to}`} sub={`${e.label} · ${e.phone}`}
+            tag={em?.id === e.id && <span className="text-[11px] font-semibold bg-rose-50 text-rose-700 rounded-full px-2 py-0.5">Attivo adesso</span>}
+            onEdit={() => setEditing({ kind: "emergency", item: e })} />
+        ))}
+      </SubPage>
+    );
+  }
+  if (page === "richieste") {
+    const groups = [["Da gestire", newReq], ["Gestite", requests.filter((r) => r.status !== "nuova")]];
+    return (
+      <SubPage title="Richieste degli ospiti" hint="Segnalazioni e richieste di servizi arrivate dalla guida." onBack={back}>
+        {requests.length === 0 && <EmptyState text="Nessuna richiesta dagli ospiti." />}
+        {groups.map(([label, list]) => list.length > 0 && (
+          <div key={label} className="mb-4">
+            <div className="text-xs font-bold text-gray-500 mb-2">{label} · {list.length}</div>
+            {list.map((r) => (
+              <div key={r.id} className={`border rounded-2xl p-3.5 mb-2.5 ${r.status === "nuova" ? "border-amber-200 bg-amber-50/40" : "border-gray-200"}`}>
+                <div className="flex items-center gap-2 mb-1">
+                  {r.type === "segnalazione" ? <Info size={14} className="text-rose-600" /> : <Car size={14} className="text-blue-600" />}
+                  <span className="text-xs font-bold text-gray-700">{r.type === "segnalazione" ? "Segnalazione" : "Richiesta servizio"}</span>
+                  <span className="text-[11px] text-gray-400 ml-auto">{new Date(r.createdAt).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+                </div>
+                <div className="text-sm text-gray-900">{r.text}</div>
+                {r.status === "nuova" && (
+                  <button onClick={() => P.setRequestStatus(r.id, "gestita")} className="mt-3 w-full border border-gray-300 bg-white rounded-lg py-2 text-xs font-semibold flex items-center justify-center gap-1.5"><Check size={13} /> Segna come gestita</button>
+                )}
+              </div>
+            ))}
+          </div>
+        ))}
+      </SubPage>
+    );
+  }
+
+  // ---------- Pagina principale della guida ----------
+  const done = [g.welcome && g.pin, g.sections.length, g.services.length, g.places.length, g.emergency.length].filter(Boolean).length;
+  return (
+    <div className="px-6 pt-5 pb-8">
+      <Header title={single ? "Guida ospiti" : apt.name} subtitle="Quello che vedono gli ospiti con il QR code" onBack={single ? undefined : () => setAptId(null)} />
+
+      <div className="bg-gray-900 text-white rounded-2xl p-4 mb-5">
+        <div className="flex items-center justify-between mb-1">
+          <div className="font-bold">{single ? apt.name : "La tua guida"}</div>
+          <span className="text-[11px] font-semibold bg-white/15 rounded-full px-2 py-0.5">{done}/5 completate</span>
+        </div>
+        <div className="h-1.5 bg-white/15 rounded-full overflow-hidden mb-3"><div className="h-full bg-emerald-400" style={{ width: `${(done / 5) * 100}%` }} /></div>
+        <div className="flex gap-2">
+          <button onClick={() => openGuest(aptId)} className="flex-1 bg-white text-gray-900 rounded-xl py-2.5 text-sm font-semibold flex items-center justify-center gap-2"><ExternalLink size={15} /> Vedi come ospite</button>
+          <button onClick={() => setPage("qr")} className="flex-1 bg-white/15 rounded-xl py-2.5 text-sm font-semibold flex items-center justify-center gap-2"><QrCode size={15} /> QR code</button>
+        </div>
+      </div>
+
+      {newReq.length > 0 && (
+        <button onClick={() => setPage("richieste")} className="w-full border border-amber-200 bg-amber-50 rounded-2xl p-3.5 mb-5 flex items-center gap-3 text-left">
+          <span className="w-9 h-9 rounded-full bg-amber-400 text-white flex items-center justify-center font-bold text-sm">{newReq.length}</span>
+          <span className="flex-1">
+            <span className="block text-sm font-bold text-amber-800">{newReq.length === 1 ? "Nuova richiesta da un ospite" : "Nuove richieste dagli ospiti"}</span>
+            <span className="block text-xs text-amber-700 truncate">{newReq[0].text}</span>
+          </span>
+          <ChevronRight size={18} className="text-amber-600" />
+        </button>
+      )}
+
+      <div className="text-xs font-bold text-gray-500 mb-2">Contenuti della guida</div>
+      <div className="border border-gray-200 rounded-2xl mb-5 overflow-hidden">
+        {GUIDE_GROUPS.map((gr) => (
+          <GroupRow key={gr.key} icon={gr.icon} title={gr.title} summary={summaryOf(gr.key, g)}
+            count={gr.key === "benvenuto" ? null : g[gr.key].length} onClick={() => setPage(gr.key)} />
+        ))}
+      </div>
+
+      <div className="text-xs font-bold text-gray-500 mb-2">Dagli ospiti</div>
+      <div className="border border-gray-200 rounded-2xl overflow-hidden">
+        <GroupRow icon={Send} title="Richieste e segnalazioni" summary={requests.length ? `${requests.length} in totale` : "Ancora nessuna"} badge={newReq.length} onClick={() => setPage("richieste")} />
+      </div>
+    </div>
+  );
+}
+
+function VideoField({ value, onChange }) {
+  const ref = useRef(null);
+  const [tooBig, setTooBig] = useState(false);
+  const pick = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.size > 200 * 1024 * 1024) return setTooBig(true);
+    setTooBig(false);
+    onChange({ videoFile: { url: URL.createObjectURL(file), name: file.name, sizeMb: Math.round(file.size / 1048576) } });
+  };
+  return (
+    <div className="mb-4">
+      <span className="block text-xs font-bold text-gray-700 mb-1.5">Video per l'ospite</span>
+      <input ref={ref} type="file" accept="video/*" className="hidden" onChange={pick} />
+      {value.videoFile ? (
+        <div className="border border-gray-200 rounded-2xl overflow-hidden">
+          <video src={value.videoFile.url} controls playsInline className="w-full bg-black max-h-56" />
+          <div className="flex items-center gap-2 px-3 py-2.5">
+            <span className="flex-1 min-w-0 text-xs text-gray-600 truncate">{value.videoFile.name} · {value.videoFile.sizeMb} MB</span>
+            <button type="button" onClick={() => ref.current?.click()} className="text-xs font-semibold border border-gray-300 rounded-full px-3 py-1">Cambia</button>
+            <button type="button" onClick={() => onChange({ videoFile: null })} className="text-xs font-semibold text-rose-600 px-1">Togli</button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" onClick={() => ref.current?.click()} className="w-full border border-dashed border-gray-300 rounded-2xl py-5 flex flex-col items-center gap-1.5 text-gray-700">
+          <span className="w-10 h-10 rounded-full bg-gray-900 text-white flex items-center justify-center"><Camera size={18} /></span>
+          <span className="text-sm font-semibold">Carica video dal telefono</span>
+          <span className="text-[11px] text-gray-400">Registra o scegli dalla galleria · massimo 200 MB</span>
+        </button>
+      )}
+      {tooBig && <p className="text-xs text-rose-600 mt-1.5">Il video è troppo grande. Accorcialo o registralo a qualità più bassa.</p>}
+      <details className="mt-2" open={!!value.video && !value.videoFile}>
+        <summary className="text-xs font-semibold text-gray-500 cursor-pointer">Oppure usa un link YouTube</summary>
+        <div className="mt-2"><Input placeholder="https://youtu.be/…" value={value.video || ""} onChange={(e) => onChange({ video: e.target.value })} /></div>
+      </details>
+    </div>
+  );
+}
+
+function Field({ label, help, children }) {
+  return (
+    <label className="block mb-4">
+      <span className="block text-xs font-bold text-gray-700 mb-1.5">{label}</span>
+      {children}
+      {help && <span className="block text-[11px] text-gray-400 mt-1.5">{help}</span>}
+    </label>
+  );
+}
+
+const EDIT_DEF = {
+  section: { list: "sections", title: "informazione", empty: { icon: "info", title: "", text: "", video: "", videoFile: null, locked: false }, required: "title" },
+  service: { list: "services", title: "servizio", empty: { name: "", price: 0, note: "", kind: "altro" }, required: "name" },
+  place: { list: "places", title: "locale", empty: { name: "", desc: "", distance: "", mapsUrl: "", discount: "" }, required: "name" },
+  emergency: { list: "emergency", title: "fascia oraria", empty: { from: "08:00", to: "20:00", label: "", phone: "" }, required: "phone" },
+};
+function EditItem({ kind, item, guide, onSave, onClose }) {
+  const def = EDIT_DEF[kind];
+  const [f, setF] = useState(item || { ...def.empty, id: `x${Date.now()}` });
+  const [err, setErr] = useState("");
+  const [confirmDel, setConfirmDel] = useState(false);
+  const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); setErr(""); };
+  const commit = () => {
+    if (!String(f[def.required] || "").trim()) return setErr("Compila il campo obbligatorio.");
+    const list = guide[def.list];
+    onSave({ [def.list]: item ? list.map((x) => (x.id === item.id ? f : x)) : [...list, f] });
+    onClose();
+  };
+  const remove = () => { onSave({ [def.list]: guide[def.list].filter((x) => x.id !== item.id) }); onClose(); };
+  return (
+    <div className="flex flex-col h-full">
+      <div className="flex-1 overflow-y-auto px-6 pt-5 pb-6">
+        <Header title={item ? `Modifica ${def.title}` : `Nuovo ${def.title}`} onBack={onClose} />
+        {kind === "section" && (
+          <>
+            <Field label="Icona">
+              <span className="flex gap-2 flex-wrap">
+                {Object.keys(SECTION_ICONS).map((k) => (
+                  <button type="button" key={k} onClick={() => setF({ ...f, icon: k })} className={`w-11 h-11 rounded-xl border flex items-center justify-center ${f.icon === k ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 text-gray-600"}`}>
+                    <SectionIcon name={k} />
+                  </button>
+                ))}
+              </span>
+            </Field>
+            <Field label="Titolo *"><Input placeholder="Wi-Fi" value={f.title} onChange={set("title")} /></Field>
+            <Field label="Testo per l'ospite"><TextArea placeholder="Rete: CasaMestre_5G · Password: benvenuti2026" value={f.text} onChange={set("text")} /></Field>
+            <VideoField value={f} onChange={(v) => setF({ ...f, ...v })} />
+            <div className="flex items-center justify-between border border-gray-200 rounded-xl p-3.5">
+              <span>
+                <span className="block text-sm font-bold text-gray-900 flex items-center gap-1.5"><Lock size={14} /> Proteggi con PIN</span>
+                <span className="block text-[11px] text-gray-400">Per codici di accesso e chiavi</span>
+              </span>
+              <Toggle on={f.locked} onChange={(v) => setF({ ...f, locked: v })} />
+            </div>
+          </>
+        )}
+        {kind === "service" && (
+          <>
+            <Field label="Nome del servizio *"><Input placeholder="Late check-out (13:00)" value={f.name} onChange={set("name")} /></Field>
+            <Field label="Prezzo in €"><Input type="number" min="0" value={f.price} onChange={(e) => setF({ ...f, price: Number(e.target.value) })} /></Field>
+            <Field label="Nota per l'ospite" help="Per esempio quando è disponibile o cosa indicare nella richiesta."><Input placeholder="Disponibile se non ci sono arrivi quel giorno" value={f.note} onChange={set("note")} /></Field>
+          </>
+        )}
+        {kind === "place" && (
+          <>
+            <Field label="Nome *"><Input placeholder="Trattoria da Gigi" value={f.name} onChange={set("name")} /></Field>
+            <Field label="Descrizione breve"><Input placeholder="Pesce e cucina veneziana" value={f.desc} onChange={set("desc")} /></Field>
+            <Field label="Distanza dall'appartamento"><Input placeholder="300 m" value={f.distance} onChange={set("distance")} /></Field>
+            <Field label="Link Google Maps" help="Da Google Maps: Condividi → Copia link. L'ospite vedrà foto, menu e indicazioni."><Input placeholder="https://maps.app.goo.gl/…" value={f.mapsUrl} onChange={set("mapsUrl")} /></Field>
+            <Field label="Sconto per i tuoi ospiti"><Input placeholder="-10% con codice LAVA10" value={f.discount} onChange={set("discount")} /></Field>
+          </>
+        )}
+        {kind === "emergency" && (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Dalle"><Input type="time" value={f.from} onChange={set("from")} /></Field>
+              <Field label="Alle"><Input type="time" value={f.to} onChange={set("to")} /></Field>
+            </div>
+            <Field label="Chi risponde"><Input placeholder="Host (Yegor)" value={f.label} onChange={set("label")} /></Field>
+            <Field label="Telefono *"><Input type="tel" placeholder="+39 333 000 0000" value={f.phone} onChange={set("phone")} /></Field>
+          </>
+        )}
+        {err && <p className="text-xs text-rose-600 mt-1">{err}</p>}
+        {item && (
+          confirmDel ? (
+            <div className="border border-rose-200 bg-rose-50 rounded-xl p-3 mt-4">
+              <p className="text-sm text-rose-700 mb-2">Eliminare questo elemento dalla guida?</p>
+              <div className="flex gap-2">
+                <button onClick={() => setConfirmDel(false)} className="flex-1 bg-white border border-gray-300 rounded-lg py-2 text-sm font-semibold">Annulla</button>
+                <button onClick={remove} className="flex-1 bg-rose-600 text-white rounded-lg py-2 text-sm font-semibold">Elimina</button>
+              </div>
+            </div>
+          ) : (
+            <button onClick={() => setConfirmDel(true)} className="w-full text-rose-600 text-sm font-semibold py-3 mt-2 flex items-center justify-center gap-1.5"><Trash2 size={14} /> Elimina</button>
+          )
+        )}
+      </div>
+      <div className="px-6 py-3 border-t border-gray-100">
+        <button onClick={commit} className="w-full bg-gray-900 text-white rounded-xl py-3 font-bold">Salva</button>
+      </div>
+    </div>
+  );
+}
+
+// =====================================================================
+// ADDETTA PULIZIE: account dedicato
+// =====================================================================
+export function AddettaView({ cleanerId, onLogout }) {
+  const s = P.usePulizie();
+  const [tab, setTab] = useState("turni");
+  const [openId, setOpenId] = useState(null);
+  const me = s.cleaners.find((c) => c.id === cleanerId);
+  const st = P.cleanerStats(s, cleanerId);
+  const mine = s.cleanings.filter((c) => c.cleanerId === cleanerId || (c.helpers || []).some((h) => h.cleanerId === cleanerId));
+  const apt = (id) => s.apartments.find((a) => a.id === id);
+  const cleanerName = (id) => s.cleaners.find((c) => c.id === id)?.name || "";
+  const to = `cleaner:${cleanerId}`;
+  const KINDS = { turni: ["turno"], voti: ["voto"], mance: ["mancia"], ore: ["paga"] };
+  const bonuses = P.bonusesOf(s, cleanerId);
+  const allUnread = P.unread(s, to);
+
+  const nav = (
+    <div className="border-t border-gray-100 px-2 py-3 flex items-center justify-around">
+      {[
+        { key: "turni", label: "Turni", icon: <CalendarDays size={18} /> },
+        { key: "voti", label: "Valutazioni", icon: <Star size={18} /> },
+        { key: "mance", label: "Mance", icon: <Heart size={18} /> },
+        { key: "ore", label: "Ore e paga", icon: <Clock size={18} /> },
+      ].map((it) => {
+        const n = P.unread(s, to, KINDS[it.key]).length;
+        return (
+          <button key={it.key} onClick={() => { setTab(it.key); setOpenId(null); }} className={`relative flex flex-col items-center gap-1 text-[11px] font-semibold px-2 ${tab === it.key ? "text-gray-900" : "text-gray-500"}`}>
+            {it.icon}{it.label}
+            {n > 0 && <span className="absolute -top-1.5 right-0 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">{n}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+  // Novità della sezione: restano evidenziate finché l'addetta non preme "Ok"
+  const news = (kinds) => {
+    const list = P.unread(s, to, kinds);
+    if (!list.length) return null;
+    return (
+      <div className="mb-4 space-y-2">
+        {list.map((n) => (
+          <div key={n.id} className="border border-blue-200 bg-blue-50 rounded-2xl p-3 flex items-start gap-3">
+            <span className="w-2 h-2 rounded-full bg-blue-600 mt-1.5 shrink-0" />
+            <div className="flex-1 text-sm text-blue-900">{n.text}<div className="text-[11px] text-blue-700 mt-0.5">{new Date(n.date).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</div></div>
+            <button onClick={() => P.markNotificationRead(n.id)} className="text-xs font-bold text-blue-800 border border-blue-300 bg-white rounded-full px-3 py-1">Ok</button>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  let content;
+  const open = openId && s.cleanings.find((c) => c.id === openId);
+  const myHelp = open && (open.helpers || []).find((h) => h.cleanerId === cleanerId);
+  if (open) {
+    const a = apt(open.apartmentId);
+    const done = s.checklist.filter((_, i) => (open.checklist || {})[i]).length;
+    const all = done === s.checklist.length;
+    content = (
+      <div className="px-6 pt-5 pb-8">
+        <Header title={a.name} subtitle={`${dayLabel(open.date)} · ${a.cleaningFrom}–${a.cleaningTo}`} onBack={() => setOpenId(null)} />
+        <a href={`https://maps.google.com/?q=${encodeURIComponent(a.address)}`} target="_blank" rel="noreferrer" className="border border-gray-200 rounded-2xl p-4 mb-3 flex items-center gap-3">
+          <MapPin size={18} className="text-gray-700" />
+          <div className="flex-1 text-sm text-gray-800">{a.address}</div>
+          <ExternalLink size={15} className="text-gray-400" />
+        </a>
+        {myHelp && (
+          <div className="border border-blue-200 bg-blue-50 rounded-2xl p-4 mb-3 text-sm text-blue-900"><span className="font-bold">Sei di aiuto</span>{open.cleanerId ? ` a ${cleanerName(open.cleanerId)}` : ""} · {myHelp.reason}</div>
+        )}
+        {!myHelp && (open.helpers || []).length > 0 && (
+          <div className="border border-blue-200 bg-blue-50 rounded-2xl p-4 mb-3 text-sm text-blue-900"><span className="font-bold">Ti aiuta:</span> {open.helpers.map((h) => `${cleanerName(h.cleanerId)} (${h.reason})`).join(", ")}</div>
+        )}
+        {open.note && (
+          <div className="border border-amber-200 bg-amber-50 rounded-2xl p-4 mb-3 text-sm text-amber-800"><span className="font-bold">Nota dell'host:</span> {open.note}</div>
+        )}
+        <div className="border border-gray-200 rounded-2xl p-4 mb-3">
+          <div className="text-sm font-bold text-gray-900 mb-1 flex items-center gap-2"><Shirt size={15} /> Biancheria da cambiare</div>
+          <div className="text-sm text-gray-600">{a.kit || "—"}</div>
+        </div>
+        {open.status !== "fatta" && !open.startedAt ? (
+          <div className="border border-gray-900 rounded-2xl p-4 mb-4 text-center">
+            <div className="text-sm font-bold text-gray-900">Sei arrivata?</div>
+            <p className="text-xs text-gray-600 mb-3">Premi quando inizi: le ore si contano da qui fino a "Segna come fatta".</p>
+            <button onClick={() => P.startCleaning(open.id)} className="w-full bg-gray-900 text-white rounded-xl py-3.5 font-bold flex items-center justify-center gap-2"><Clock size={16} /> Inizia pulizia</button>
+          </div>
+        ) : (
+        <>
+        {open.startedAt && (
+          <div className="text-xs text-gray-700 bg-gray-50 rounded-xl px-3 py-2 mb-3 flex items-center gap-2">
+            <Clock size={13} /> Iniziata alle {new Date(open.startedAt).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })}
+            {open.status === "fatta" && open.endedAt && ` · finita alle ${new Date(open.endedAt).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })} (${Math.floor(open.durationMin / 60)}h ${open.durationMin % 60}m)`}
+          </div>
+        )}
+        <div className="border border-gray-200 rounded-2xl p-4 mb-4">
+          <div className="text-sm font-bold text-gray-900 mb-2">Checklist · {done}/{s.checklist.length}</div>
+          {s.checklist.map((item, i) => {
+            const on = !!(open.checklist || {})[i];
+            return (
+              <button key={i} onClick={() => open.status !== "fatta" && P.toggleChecklist(open.id, i)} className="w-full flex items-center gap-3 py-2 text-left">
+                <span className={`w-5 h-5 rounded-md border flex items-center justify-center ${on ? "bg-gray-900 border-gray-900" : "border-gray-300"}`}>{on && <Check size={13} className="text-white" />}</span>
+                <span className={`text-sm ${on ? "text-gray-400 line-through" : "text-gray-800"}`}>{item}</span>
+              </button>
+            );
+          })}
+        </div>
+        {open.status === "fatta" ? (
+          <>
+            <div className="text-center text-sm text-emerald-600 font-semibold flex items-center justify-center gap-2"><Check size={16} /> Pulizia completata</div>
+          </>
+        ) : (
+          <>
+
+            <button
+              onClick={() => all && P.completeCleaning(open.id)}
+              className={`w-full rounded-xl py-3.5 font-bold ${all ? "bg-gray-900 text-white" : "bg-gray-200 text-gray-400"}`}
+            >
+              {all ? "Segna come fatta" : `Completa la checklist (${done}/${s.checklist.length})`}
+            </button>
+          </>
+        )}
+        </>
+        )}
+      </div>
+    );
+  } else if (tab === "turni") {
+    content = (
+      <div className="px-6 pt-5 pb-8">
+        <div className="flex items-center justify-between mb-1">
+          <h2 className="text-2xl font-bold text-gray-900">Ciao, {me.name.split(" ")[0]}!</h2>
+          <div className="flex items-center gap-3">
+            <button onClick={() => setTab("notifiche")} className="relative w-9 h-9 rounded-full border border-gray-200 flex items-center justify-center" aria-label="Notifiche">
+              <Bell size={17} />
+              {allUnread.length > 0 && <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">{allUnread.length}</span>}
+            </button>
+            <button onClick={onLogout} className="text-xs font-semibold text-gray-500 flex items-center gap-1"><LogOut size={13} /> Esci</button>
+          </div>
+        </div>
+        <p className="text-gray-500 text-sm mb-4">I tuoi turni di pulizia</p>
+        {news(KINDS.turni)}
+        <TurniCalendar cleanings={mine} apt={apt} onOpen={setOpenId} meId={cleanerId} cleanerName={cleanerName} />
+      </div>
+    );
+  } else if (tab === "voti") {
+    content = (
+      <div className="px-6 pt-5 pb-8">
+        <Header title="Le mie valutazioni" />
+        <div className="flex gap-3 mb-4">
+          <div className="flex-1 border border-gray-200 rounded-2xl p-4">
+            <div className="text-xs text-gray-500">Media</div>
+            <div className="text-2xl font-bold text-gray-900 flex items-center gap-1">{st.count ? fmtAvg(st.avg) : "—"} <Star size={18} className="text-amber-400 fill-amber-400" /></div>
+          </div>
+          <div className="flex-1 border border-gray-200 rounded-2xl p-4">
+            <div className="text-xs text-gray-500">Valutazioni</div>
+            <div className="text-2xl font-bold text-gray-900">{st.count}</div>
+          </div>
+        </div>
+        <div className="bg-emerald-50 text-emerald-800 rounded-2xl p-4 mb-5">
+          <div className="flex items-center gap-2 font-bold text-sm"><Gift size={18} /> {s.settings.bonusPerFive} € di premio per ogni valutazione a 5 stelle</div>
+          <div className="flex gap-2 mt-3 text-xs">
+            <span className="flex-1 bg-white rounded-lg px-2.5 py-1.5">Ricevuti: <b>{bonuses.filter((b) => b.paid).reduce((t, b) => t + b.amount, 0)} €</b></span>
+            <span className="flex-1 bg-white rounded-lg px-2.5 py-1.5">In arrivo: <b>{bonuses.filter((b) => !b.paid).reduce((t, b) => t + b.amount, 0)} €</b></span>
+          </div>
+        </div>
+        <p className="text-xs text-gray-500 mb-2">Gli host ti valutano ogni {s.settings.reviewEvery} pulizie.</p>
+        {news(KINDS.voti)}
+        {[...st.rated].sort((a, b) => b.date.localeCompare(a.date)).map((r) => (
+          <div key={r.id} className="py-3 border-t border-gray-100">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-semibold text-gray-900">{r.clientName || "B&B Casa Marina"}</div>
+              <div className="flex">{[1, 2, 3, 4, 5].map((n) => <Star key={n} size={14} className={n <= r.rating ? "text-amber-400 fill-amber-400" : "text-gray-300"} />)}</div>
+            </div>
+            <div className="text-xs text-gray-500">{dayLabel(r.date)} · Ospiti: {r.guests.toLowerCase()}{r.rating === 5 ? ` · premio ${r.bonus ?? s.settings.bonusPerFive} €${s.paidBonuses[r.id] ? " ricevuto" : " in arrivo"}` : ""}</div>
+            {r.note && <div className="text-xs text-gray-700 mt-1">“{r.note}”</div>}
+          </div>
+        ))}
+      </div>
+    );
+  } else if (tab === "ore") {
+    content = (
+      <div className="px-6 pt-5 pb-8">
+        <Header title="Ore e buste paga" subtitle="Le ore si contano da «Inizia pulizia» a «Segna come fatta»" />
+        {news(KINDS.ore)}
+        <HoursPanel cleanerId={cleanerId} />
+      </div>
+    );
+  } else if (tab === "notifiche") {
+    const all = s.notifications.filter((n) => n.to === to);
+    content = (
+      <div className="px-6 pt-5 pb-8">
+        <Header title="Notifiche" onBack={() => setTab("turni")} right={allUnread.length > 0 && <button onClick={() => P.markRead(to)} className="text-xs font-semibold border border-gray-300 rounded-full px-3 py-1">Segna tutte lette</button>} />
+        {all.length === 0 && <p className="text-sm text-gray-500 text-center py-8">Nessuna notifica.</p>}
+        {all.map((n) => (
+          <div key={n.id} className={`flex items-start gap-3 py-3 border-t border-gray-100 ${n.read ? "" : "bg-blue-50/60 -mx-3 px-3 rounded-xl"}`}>
+            <span className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center shrink-0">
+              {n.kind === "turno" ? <CalendarDays size={15} /> : n.kind === "voto" ? <Star size={15} /> : n.kind === "paga" ? <Clock size={15} /> : <Heart size={15} />}
+            </span>
+            <div className="flex-1">
+              <div className={`text-sm ${n.read ? "text-gray-700" : "text-gray-900 font-semibold"}`}>{n.text}</div>
+              <div className="text-[11px] text-gray-500">{new Date(n.date).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  } else {
+    content = (
+      <>
+        {P.unread(s, to, KINDS.mance).length > 0 && <div className="px-6 pt-5 -mb-3">{news(KINDS.mance)}</div>}
+        <TipLinksEditor cleaner={me} />
+      </>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="flex-1 overflow-y-auto">{content}</div>
+      {nav}
+    </div>
+  );
+}
+
+// ---------- Calendario turni dell'addetta: giorno (scorrevole) e mese ----------
+const MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
+const GIORNI_LUNGHI = ["domenica", "lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato"];
+function isoOf(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function addDaysIso(iso, n) {
+  const d = new Date(iso + "T00:00:00");
+  d.setDate(d.getDate() + n);
+  return isoOf(d);
+}
+function longDay(iso) {
+  const d = new Date(iso + "T00:00:00");
+  return `${GIORNI_LUNGHI[d.getDay()]} ${d.getDate()} ${MESI[d.getMonth()]}`;
+}
+
+function TurniCalendar({ cleanings, apt, onOpen, variant = "addetta", cleanerName, meId }) {
+  const today = P.todayISO();
+  const [mode, setMode] = useState("giorno");
+  const [day, setDay] = useState(today);
+  const [month, setMonth] = useState(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); });
+  const byDay = useMemo(() => {
+    const m = {};
+    cleanings.forEach((c) => { (m[c.date] = m[c.date] || []).push(c); });
+    Object.values(m).forEach((l) => l.sort((a, b) => a.time.localeCompare(b.time)));
+    return m;
+  }, [cleanings]);
+  const strip = Array.from({ length: 7 }, (_, i) => addDaysIso(day, i - 3));
+  const list = byDay[day] || [];
+  const nextDay = Object.keys(byDay).filter((d) => d > day && byDay[d].some((c) => c.status !== "fatta")).sort()[0];
+
+  const switcher = (
+    <div className="flex bg-gray-100 rounded-full p-1 mb-4">
+      {[["giorno", "Giorno"], ["mese", "Mese"]].map(([k, l]) => (
+        <button key={k} onClick={() => setMode(k)} className={`flex-1 rounded-full py-2 text-sm font-semibold ${mode === k ? "bg-gray-900 text-white" : "text-gray-500"}`}>{l}</button>
+      ))}
+    </div>
+  );
+
+  if (mode === "mese") {
+    const y = month.getFullYear(), mo = month.getMonth();
+    const offset = (new Date(y, mo, 1).getDay() + 6) % 7;
+    const days = new Date(y, mo + 1, 0).getDate();
+    const cells = [...Array(offset).fill(null), ...Array.from({ length: days }, (_, i) => isoOf(new Date(y, mo, i + 1)))];
+    while (cells.length % 7) cells.push(null);
+    const monthTurns = cells.filter(Boolean).reduce((t, d) => t + (byDay[d] || []).length, 0);
+    return (
+      <>
+        {switcher}
+        <div className="flex items-center justify-between mb-3">
+          <button onClick={() => setMonth(new Date(y, mo - 1, 1))} className="w-9 h-9 rounded-full border border-gray-200 flex items-center justify-center" aria-label="Mese precedente"><ChevronLeft size={18} /></button>
+          <div className="text-center">
+            <div className="font-bold text-gray-900 capitalize">{MESI[mo]} {y}</div>
+            <div className="text-[11px] text-gray-500">{monthTurns} turni nel mese</div>
+          </div>
+          <button onClick={() => setMonth(new Date(y, mo + 1, 1))} className="w-9 h-9 rounded-full border border-gray-200 flex items-center justify-center" aria-label="Mese successivo"><ChevronRight size={18} /></button>
+        </div>
+        <div className="grid grid-cols-7 text-center text-[11px] font-semibold text-gray-400 mb-1">
+          {["L", "M", "M", "G", "V", "S", "D"].map((g, i) => <div key={i}>{g}</div>)}
+        </div>
+        <div className="grid grid-cols-7 gap-1">
+          {cells.map((d, i) => {
+            if (!d) return <div key={i} />;
+            const turns = byDay[d] || [];
+            const open = turns.filter((c) => c.status !== "fatta").length;
+            const isToday = d === today;
+            return (
+              <button
+                key={d}
+                onClick={() => { setDay(d); setMode("giorno"); }}
+                className={`aspect-square rounded-xl flex flex-col items-center justify-center text-sm ${isToday ? "bg-gray-900 text-white font-bold" : turns.length ? "bg-gray-50 text-gray-900 font-semibold" : "text-gray-400"} ${d < today && !isToday ? "opacity-60" : ""}`}
+              >
+                {Number(d.slice(8))}
+                <span className="flex gap-0.5 h-1.5 mt-0.5">
+                  {turns.slice(0, 3).map((c) => (
+                    <span key={c.id} className={`w-1.5 h-1.5 rounded-full ${c.status === "fatta" ? (isToday ? "bg-white/50" : "bg-gray-300") : !c.cleanerId ? "bg-rose-500" : isToday ? "bg-emerald-300" : "bg-emerald-500"}`} />
+                  ))}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex items-center gap-4 justify-center mt-3 text-[11px] text-gray-500">
+          <span className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> Da fare</span>
+          <span className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-gray-300" /> Fatta</span>
+          {variant === "gestione" && <span className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-rose-500" /> Da assegnare</span>}
+        </div>
+        <p className="text-[11px] text-gray-400 text-center mt-3">Tocca un giorno per vedere i turni.</p>
+      </>
+    );
+  }
+
+  return (
+    <>
+      {switcher}
+      <div className="flex items-center gap-1 mb-3">
+        <button onClick={() => setDay(addDaysIso(day, -1))} className="w-8 h-8 rounded-full border border-gray-200 flex items-center justify-center shrink-0" aria-label="Giorno precedente"><ChevronLeft size={16} /></button>
+        <div className="flex-1 grid grid-cols-7 gap-1">
+          {strip.map((d) => {
+            const dt = new Date(d + "T00:00:00");
+            const sel = d === day;
+            const has = (byDay[d] || []).length > 0;
+            return (
+              <button key={d} onClick={() => setDay(d)} className={`rounded-xl py-1.5 flex flex-col items-center ${sel ? "bg-gray-900 text-white" : d === today ? "border border-gray-900 text-gray-900" : "text-gray-600"}`}>
+                <span className="text-[10px] uppercase font-semibold opacity-70">{GIORNI[dt.getDay()]}</span>
+                <span className="text-sm font-bold">{dt.getDate()}</span>
+                <span className={`w-1.5 h-1.5 rounded-full mt-0.5 ${has ? (sel ? "bg-emerald-300" : "bg-emerald-500") : "bg-transparent"}`} />
+              </button>
+            );
+          })}
+        </div>
+        <button onClick={() => setDay(addDaysIso(day, 1))} className="w-8 h-8 rounded-full border border-gray-200 flex items-center justify-center shrink-0" aria-label="Giorno successivo"><ChevronRight size={16} /></button>
+      </div>
+
+      <div className="flex items-baseline justify-between mb-3">
+        <div>
+          <div className="text-lg font-bold text-gray-900">{["Oggi", "Domani", "Ieri"].includes(dayLabel(day)) ? dayLabel(day) : longDay(day).replace(/^./, (x) => x.toUpperCase())}</div>
+          {["Oggi", "Domani", "Ieri"].includes(dayLabel(day)) && <div className="text-xs text-gray-500">{longDay(day)}</div>}
+        </div>
+        {day !== today && <button onClick={() => setDay(today)} className="text-xs font-semibold border border-gray-300 rounded-full px-3 py-1">Torna a oggi</button>}
+      </div>
+
+      {list.length === 0 ? (
+        <div className="border border-dashed border-gray-300 rounded-2xl py-8 text-center mb-3">
+          <div className="text-sm font-semibold text-gray-700">Giorno libero</div>
+          <div className="text-xs text-gray-400 mt-1">Nessun turno di pulizia.</div>
+          {nextDay && (
+            <button onClick={() => setDay(nextDay)} className="mt-3 text-xs font-semibold text-gray-900 underline">Prossimo turno: {dayLabel(nextDay)}</button>
+          )}
+        </div>
+      ) : (
+        list.map((c) => {
+          const a = apt(c.apartmentId);
+          const done = c.status === "fatta";
+          return (
+            <Card key={c.id} onClick={() => onOpen(c.id)} className={done ? "bg-gray-50" : day === today ? "border-gray-900" : ""}>
+              <div className="flex items-center gap-3">
+                <div className="text-center w-12 shrink-0">
+                  <div className={`text-sm font-bold ${done ? "text-gray-400" : "text-gray-900"}`}>{c.time}</div>
+                  <div className="text-[11px] text-gray-400">{a.cleaningTo}</div>
+                </div>
+                <div className="flex-1 min-w-0 border-l border-gray-200 pl-3">
+                  <div className={`font-bold ${done ? "text-gray-400" : "text-gray-900"}`}>{a.name}</div>
+                  <div className="text-xs text-gray-500 truncate">{a.address}</div>
+                  {variant === "gestione" && !done && (
+                    c.cleanerId ? (
+                      <div className="text-xs text-gray-700 mt-1 flex items-center gap-1"><User size={12} /> {cleanerName(c.cleanerId)}{(c.helpers || []).length ? ` + ${c.helpers.length} aiuto` : ""}</div>
+                    ) : (
+                      <div className="mt-1"><span className="text-[11px] font-bold bg-rose-50 text-rose-700 rounded-full px-2 py-0.5">Da assegnare</span></div>
+                    )
+                  )}
+                  {variant === "addetta" && meId && c.cleanerId !== meId && (
+                    <div className="mt-1"><span className="text-[11px] font-bold bg-blue-50 text-blue-700 rounded-full px-2 py-0.5">Aiuto{c.cleanerId ? ` a ${cleanerName(c.cleanerId).split(" ")[0]}` : ""}</span></div>
+                  )}
+                  {done ? (
+                    <div className="text-[11px] text-emerald-600 font-semibold mt-1 flex items-center gap-1"><Check size={12} /> Fatta{variant === "gestione" && c.cleanerId ? ` da ${cleanerName(c.cleanerId)}` : ""}</div>
+                  ) : variant === "addetta" ? (
+                    <div className="text-[11px] text-gray-500 mt-1 flex items-center gap-1"><Shirt size={12} /> {a.kit || "Kit da definire"}</div>
+                  ) : null}
+                </div>
+                <ChevronRight size={18} className="text-gray-400 shrink-0" />
+              </div>
+            </Card>
+          );
+        })
+      )}
+    </>
+  );
+}
+
+// ---------- Ore lavorate e buste paga (usato da lavanderia e addetta) ----------
+const MESI_H = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
+const monthOf = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+const moveMonth = (k, n) => { const [y, m] = k.split("-").map(Number); return monthOf(new Date(y, m - 1 + n, 1)); };
+const monthName = (k) => `${MESI_H[Number(k.slice(5)) - 1]} ${k.slice(0, 4)}`;
+const hm = (min) => `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, "0")}m`;
+
+function HoursPanel({ cleanerId, admin }) {
+  const s = P.usePulizie();
+  const [month, setMonth] = useState(monthOf());
+  const [adding, setAdding] = useState(false);
+  const [f, setF] = useState({ date: P.todayISO(), ore: "1", minuti: "0", note: "" });
+  const [err, setErr] = useState("");
+  const [upMonth, setUpMonth] = useState(moveMonth(monthOf(), -1));
+  const fileRef = useRef(null);
+  const h = P.hoursFor(s, cleanerId, month);
+  const slips = s.payslips.filter((p) => p.cleanerId === cleanerId).sort((a, b) => b.month.localeCompare(a.month));
+  const cleaner = s.cleaners.find((c) => c.id === cleanerId);
+  return (
+    <>
+      <div className="flex items-center justify-between mb-3">
+        <button onClick={() => setMonth(moveMonth(month, -1))} className="w-9 h-9 rounded-full border border-gray-300 flex items-center justify-center" aria-label="Mese precedente"><ChevronLeft size={18} /></button>
+        <div className="font-bold text-gray-900 capitalize">{monthName(month)}</div>
+        <button onClick={() => setMonth(moveMonth(month, 1))} className="w-9 h-9 rounded-full border border-gray-300 flex items-center justify-center" aria-label="Mese successivo"><ChevronRight size={18} /></button>
+      </div>
+      <div className="grid grid-cols-3 gap-2 mb-4">
+        <div className="border border-gray-200 rounded-2xl p-3"><div className="text-[11px] text-gray-600">Pulizie ({h.count})</div><div className="text-lg font-bold text-gray-900">{hm(h.cleaningMin)}</div></div>
+        <div className="border border-gray-200 rounded-2xl p-3"><div className="text-[11px] text-gray-600">Ore extra</div><div className="text-lg font-bold text-gray-900">{hm(h.extraMin)}</div></div>
+        <div className="bg-gray-900 text-white rounded-2xl p-3"><div className="text-[11px] opacity-80">Totale</div><div className="text-lg font-bold">{hm(h.totalMin)}</div></div>
+      </div>
+
+      {h.rows.length === 0 && <p className="text-sm text-gray-500 text-center py-4">Nessuna ora registrata in questo mese.</p>}
+      {h.rows.map((r) => (
+        <div key={r.id} className="flex items-center gap-3 py-2.5 border-t border-gray-100">
+          <div className="w-12 shrink-0 text-xs text-gray-600">{r.date.slice(8)}/{r.date.slice(5, 7)}</div>
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-semibold text-gray-900 truncate">{r.label}</div>
+            <div className="text-[11px] text-gray-600">{r.kind === "extra" ? "Ore extra" : r.role === "aiuto" ? "Pulizia (aiuto)" : "Pulizia"}</div>
+          </div>
+          <div className="text-sm font-bold text-gray-900">{hm(r.minutes)}</div>
+          {admin && r.kind === "extra" && <button onClick={() => P.removeHourAdjustment(r.id)} aria-label="Togli ore"><Trash2 size={15} className="text-gray-500" /></button>}
+        </div>
+      ))}
+
+      {admin && (adding ? (
+        <div className="border border-gray-200 rounded-2xl p-4 mt-3 space-y-2">
+          <div className="text-sm font-bold text-gray-900">Aggiungi ore</div>
+          <div className="grid grid-cols-3 gap-2 text-xs font-bold text-gray-700">
+            <label>Giorno<Input type="date" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} /></label>
+            <label>Ore<Input type="number" min="0" value={f.ore} onChange={(e) => setF({ ...f, ore: e.target.value })} /></label>
+            <label>Minuti<Input type="number" min="0" max="59" value={f.minuti} onChange={(e) => setF({ ...f, minuti: e.target.value })} /></label>
+          </div>
+          <Input placeholder="Motivo (es. trasferimenti, formazione)" value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} />
+          {err && <p className="text-sm text-rose-600">{err}</p>}
+          <div className="flex gap-2">
+            <button onClick={() => setAdding(false)} className="flex-1 border border-gray-300 rounded-lg py-2 text-sm font-semibold">Annulla</button>
+            <button onClick={() => {
+              const m = (Number(f.ore) || 0) * 60 + (Number(f.minuti) || 0);
+              if (!m) return setErr("Inserisci almeno qualche minuto.");
+              P.addHourAdjustment(cleanerId, f.date, m, f.note.trim());
+              setAdding(false); setErr(""); setMonth(f.date.slice(0, 7));
+            }} className="flex-1 bg-gray-900 text-white rounded-lg py-2 text-sm font-bold">Aggiungi</button>
+          </div>
+        </div>
+      ) : (
+        <button onClick={() => setAdding(true)} className="w-full border border-gray-300 rounded-xl py-2.5 mt-3 text-sm font-semibold text-gray-800 flex items-center justify-center gap-2"><Plus size={15} /> Aggiungi ore extra</button>
+      ))}
+
+      <div className="text-sm font-bold text-gray-900 mt-6 mb-2">Buste paga</div>
+      {admin && (
+        <div className="border border-gray-200 rounded-2xl p-3 mb-3">
+          <div className="flex gap-2">
+            <select value={upMonth} onChange={(e) => setUpMonth(e.target.value)} className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white capitalize">
+              {[0, -1, -2, -3].map((n) => { const k = moveMonth(monthOf(), n); return <option key={k} value={k}>{monthName(k)}</option>; })}
+            </select>
+            <input ref={fileRef} type="file" accept="application/pdf,image/*" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) P.addPayslip(cleanerId, upMonth, file); }} />
+            <button onClick={() => fileRef.current?.click()} className="bg-gray-900 text-white rounded-lg px-3 text-sm font-bold shrink-0">Carica PDF</button>
+          </div>
+          <p className="text-[11px] text-gray-600 mt-2">La vede solo {cleaner?.name.split(" ")[0]} nel suo account, e riceve una notifica.</p>
+        </div>
+      )}
+      {slips.length === 0 && <p className="text-sm text-gray-500">Nessuna busta paga caricata.</p>}
+      {slips.map((p) => (
+        <div key={p.id} className="border border-gray-200 rounded-2xl p-3 mb-2 flex items-center gap-3">
+          <span className="w-9 h-9 rounded-lg bg-gray-100 flex items-center justify-center"><FileTextIcon /></span>
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-bold text-gray-900 capitalize">{monthName(p.month)}</div>
+            <div className="text-[11px] text-gray-600 truncate">{p.fileName}</div>
+          </div>
+          {p.url ? (
+            <a href={p.url} target="_blank" rel="noreferrer" className="text-xs font-bold border border-gray-300 rounded-full px-3 py-1.5">Apri</a>
+          ) : (
+            <span className="text-[11px] text-gray-500">Esempio</span>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+function FileTextIcon() {
+  return <FileText size={16} className="text-gray-700" />;
+}
+
+function TipLinksEditor({ cleaner }) {
+  const [label, setLabel] = useState("PayPal");
+  const [url, setUrl] = useState("");
+  const links = cleaner.tipLinks;
+  return (
+    <div className="px-6 pt-5 pb-8">
+      <Header title="Le mie mance" subtitle="I link che l'ospite vede nella pagina mance" />
+      {links.map((l) => (
+        <div key={l.id} className="border border-gray-200 rounded-2xl p-4 mb-3 flex items-center gap-3">
+          <Link size={16} className="text-gray-600" />
+          <div className="flex-1 min-w-0">
+            <div className="font-semibold text-gray-900 text-sm">{l.label}</div>
+            <div className="text-xs text-gray-400 truncate">{l.url}</div>
+          </div>
+          <button onClick={() => P.setTipLinks(cleaner.id, links.filter((x) => x.id !== l.id))}><Trash2 size={15} className="text-gray-400" /></button>
+        </div>
+      ))}
+      <div className="border border-gray-200 rounded-2xl p-4 space-y-2">
+        <div className="text-sm font-bold text-gray-900">Aggiungi metodo</div>
+        <select value={label} onChange={(e) => setLabel(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white">
+          {["PayPal", "Satispay", "Revolut", "Bonifico (IBAN)", "Altro"].map((o) => <option key={o}>{o}</option>)}
+        </select>
+        <Input placeholder={label === "Bonifico (IBAN)" ? "IBAN" : "Link (es. paypal.me/nome)"} value={url} onChange={(e) => setUrl(e.target.value)} />
+        <button
+          onClick={() => { if (!url.trim()) return; P.setTipLinks(cleaner.id, [...links, { id: `t${Date.now()}`, label, url: url.trim() }]); setUrl(""); }}
+          className="w-full bg-gray-900 text-white rounded-lg py-2 text-sm font-semibold"
+        >
+          Aggiungi
+        </button>
+      </div>
+      <p className="text-[11px] text-gray-400 mt-3">I soldi arrivano direttamente a te: l'app non li gestisce.</p>
+    </div>
+  );
+}
+
+// =====================================================================
+// OSPITE: guida pubblica dell'appartamento (si apre con il QR)
+// =====================================================================
+function nowMin() { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); }
+function toMin(t) { const [h, m] = t.split(":").map(Number); return h * 60 + m; }
+function currentEmergency(list) {
+  const n = nowMin();
+  return list.find((e) => {
+    const a = toMin(e.from), b = toMin(e.to);
+    return a <= b ? n >= a && n < b : n >= a || n < b;
+  }) || list[0];
+}
+
+export function GuidaOspiteView({ apartmentId, initialPage }) {
+  const s = P.usePulizie();
+  const apt = s.apartments.find((a) => a.id === apartmentId);
+  const g = { ...P.emptyGuide(), ...(s.guides[apartmentId] || {}) };
+  const [page, setPage] = useState(initialPage || "home");
+  const [q, setQ] = useState("");
+  const [unlocked, setUnlocked] = useState(false);
+  const [pin, setPin] = useState("");
+  const [pinErr, setPinErr] = useState("");
+  const [sent, setSent] = useState("");
+  const [text, setText] = useState("");
+  if (!apt) return <div className="p-8 text-center text-gray-500">Guida non trovata.</div>;
+  const em = g.emergency.length ? currentEmergency(g.emergency) : null;
+  const cleaner = P.lastCleanerFor(s, apartmentId);
+
+  const back = () => { setPage("home"); setSent(""); setText(""); };
+  const results = q.trim()
+    ? [
+        ...g.sections.filter((x) => (x.title + " " + x.text).toLowerCase().includes(q.toLowerCase())).map((x) => ({ k: "sec:" + x.id, title: x.title, sub: x.locked && !unlocked ? "Protetto da PIN" : x.text })),
+        ...g.services.filter((x) => (x.name + x.note).toLowerCase().includes(q.toLowerCase())).map((x) => ({ k: "servizi", title: x.name, sub: `${x.price} €` })),
+        ...g.places.filter((x) => (x.name + x.desc).toLowerCase().includes(q.toLowerCase())).map((x) => ({ k: "locali", title: x.name, sub: x.desc })),
+      ]
+    : [];
+
+  let body;
+  if (page.startsWith("sec:")) {
+    const sec = g.sections.find((x) => "sec:" + x.id === page);
+    const locked = sec.locked && !unlocked;
+    body = (
+      <>
+        <Header title={sec.title} onBack={back} />
+        {locked ? (
+          <div className="border border-gray-200 rounded-2xl p-5 text-center">
+            <Lock size={26} className="mx-auto text-gray-700 mb-2" />
+            <div className="font-bold text-gray-900 mb-1">Inserisci il PIN</div>
+            <p className="text-xs text-gray-500 mb-3">L'host te l'ha inviato nel messaggio di prenotazione.</p>
+            <Input value={pin} inputMode="numeric" maxLength={6} className="text-center text-lg tracking-widest" onChange={(e) => { setPin(e.target.value); setPinErr(""); }} />
+            {pinErr && <p className="text-xs text-rose-600 mt-2">{pinErr}</p>}
+            <button onClick={() => (pin === g.pin ? setUnlocked(true) : setPinErr("PIN non corretto. Riprova."))} className="w-full bg-gray-900 text-white rounded-xl py-3 font-bold mt-3">Sblocca</button>
+          </div>
+        ) : (
+          <>
+            <p className="text-sm text-gray-700 whitespace-pre-line leading-relaxed">{sec.text}</p>
+            {sec.videoFile && (
+              <video src={sec.videoFile.url} controls playsInline className="w-full rounded-2xl bg-black mt-4 max-h-80" />
+            )}
+            {sec.video && !sec.videoFile && (
+              <a href={sec.video} target="_blank" rel="noreferrer" className="mt-4 border border-gray-200 rounded-2xl p-4 flex items-center gap-3 text-sm font-semibold text-gray-900">
+                <span className="w-9 h-9 rounded-full bg-gray-900 text-white flex items-center justify-center">▶</span> Guarda il video
+              </a>
+            )}
+          </>
+        )}
+      </>
+    );
+  } else if (page === "servizi") {
+    body = (
+      <>
+        <Header title="Servizi" subtitle="Richiedi e paga in modo semplice" onBack={back} />
+        {sent ? <SentBox text={sent} /> : g.services.map((v) => (
+          <Card key={v.id}>
+            <div className="flex justify-between"><span className="font-semibold text-gray-900">{v.name}</span><span className="font-bold">{v.price} €</span></div>
+            <div className="text-xs text-gray-500 mb-3">{v.note}</div>
+            <button onClick={() => { P.addRequest(apartmentId, "servizio", `${v.name} (${v.price} €)`); setSent("Richiesta inviata. L'host ti risponde con la conferma e il link di pagamento."); }} className="w-full border border-gray-300 rounded-lg py-2 text-sm font-semibold">Richiedi</button>
+          </Card>
+        ))}
+      </>
+    );
+  } else if (page === "locali") {
+    body = (
+      <>
+        <Header title="Dove mangiare" subtitle="Consigliati dal tuo host" onBack={back} />
+        {g.places.map((p) => (
+          <Card key={p.id}>
+            <div className="flex justify-between"><span className="font-semibold text-gray-900">{p.name}</span><span className="text-xs text-gray-400">{p.distance}</span></div>
+            <div className="text-xs text-gray-500">{p.desc}</div>
+            <div className="flex items-center justify-between mt-3">
+              {p.discount ? <span className="text-[11px] font-semibold bg-emerald-50 text-emerald-700 rounded-full px-2 py-0.5">{p.discount}</span> : <span />}
+              <a href={p.mapsUrl} target="_blank" rel="noreferrer" className="text-xs font-semibold text-blue-600 flex items-center gap-1"><MapPin size={13} /> Foto, menu e mappa</a>
+            </div>
+          </Card>
+        ))}
+      </>
+    );
+  } else if (page === "segnala") {
+    body = (
+      <>
+        <Header title="Segnala un problema" subtitle="L'host riceve subito la segnalazione" onBack={back} />
+        {sent ? <SentBox text={sent} /> : (
+          <>
+            <TextArea placeholder="Cosa non funziona?" value={text} onChange={(e) => setText(e.target.value)} />
+            <button onClick={() => { if (!text.trim()) return; P.addRequest(apartmentId, "segnalazione", text.trim()); setSent("Segnalazione inviata. L'host ti contatterà al più presto."); }} className="w-full bg-gray-900 text-white rounded-xl py-3 font-bold mt-3 flex items-center justify-center gap-2"><Send size={16} /> Invia</button>
+          </>
+        )}
+      </>
+    );
+  } else if (page === "mance") {
+    body = (
+      <>
+        {!initialPage && <Header title="Mance" onBack={back} />}
+        {cleaner ? (
+          <div className="text-center pt-4">
+            <Avatar name={cleaner.name} size="w-16 h-16 text-xl mx-auto mb-3" />
+            <div className="text-xl font-bold text-gray-900">Ti è piaciuta la pulizia?</div>
+            <p className="text-sm text-gray-500 mt-1 mb-6 px-4">{cleaner.name.split(" ")[0]} ha preparato l'appartamento per te. Una mancia è un bel modo per ringraziarla.</p>
+            {cleaner.tipLinks.map((l) => (
+              <a key={l.id} href={l.url.startsWith("http") ? l.url : "#"} target="_blank" rel="noreferrer" onClick={() => P.tipLinkOpened(cleaner.id, l.label, `Un ospite di ${apt.name}`)} className="block w-full border border-gray-300 rounded-full py-3 text-sm font-semibold text-gray-900 mb-2">
+                {l.label}{!l.url.startsWith("http") && <span className="block text-xs text-gray-500 font-normal">{l.url}</span>}
+              </a>
+            ))}
+            {cleaner.tipLinks.length === 0 && <p className="text-sm text-gray-400">L'addetta non ha ancora inserito metodi di pagamento.</p>}
+            {initialPage && <button onClick={back} className="text-sm text-gray-500 font-semibold mt-6">Apri la guida dell'appartamento</button>}
+          </div>
+        ) : (
+          <p className="text-sm text-gray-400 text-center">Nessuna addetta da ringraziare.</p>
+        )}
+      </>
+    );
+  } else {
+    const TILES = [
+      ...g.sections.map((x) => ({ key: "sec:" + x.id, icon: <SectionIcon name={x.icon} size={20} />, title: x.title, sub: x.locked ? "Con PIN" : "" })),
+      { key: "servizi", icon: <Car size={20} />, title: "Servizi", sub: "Transfer, orari" },
+      { key: "locali", icon: <Utensils size={20} />, title: "Dove mangiare", sub: "Con sconti" },
+      { key: "segnala", icon: <Info size={20} />, title: "Segnala", sub: "Un problema" },
+      { key: "mance", icon: <Heart size={20} />, title: "Mance", sub: "Per le pulizie" },
+    ];
+    body = (
+      <>
+        <div className="flex justify-center mb-3"><img src="/logo.png" alt="LavaBNB" className="h-6" /></div>
+        <h2 className="text-2xl font-bold text-gray-900">{apt.name}</h2>
+        <p className="text-sm text-gray-500 mt-1 mb-4">{g.welcome}</p>
+        <div className="flex items-center gap-2 border border-gray-300 rounded-full px-4 py-2.5 mb-4">
+          <Search size={16} className="text-gray-400" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cerca: wifi, spazzatura, check-out…" className="flex-1 text-sm outline-none bg-transparent" />
+          {q && <button onClick={() => setQ("")}><X size={15} className="text-gray-400" /></button>}
+        </div>
+        {q.trim() ? (
+          <div className="mb-4">
+            {results.length === 0 && <p className="text-sm text-gray-400 text-center py-4">Nessun risultato per "{q}".</p>}
+            {results.map((r, i) => (
+              <button key={i} onClick={() => { setPage(r.k); setQ(""); }} className="w-full text-left border-b border-gray-100 py-3">
+                <div className="text-sm font-semibold text-gray-900">{r.title}</div>
+                <div className="text-xs text-gray-500 truncate">{r.sub}</div>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 mb-4">
+            {TILES.map((t) => (
+              <button key={t.key} onClick={() => setPage(t.key)} className="border border-gray-200 rounded-2xl p-4 text-left">
+                <div className="text-gray-800 mb-2">{t.icon}</div>
+                <div className="text-sm font-bold text-gray-900">{t.title}</div>
+                {t.sub && <div className="text-[11px] text-gray-500 flex items-center gap-1">{t.sub === "Con PIN" && <Lock size={10} />}{t.sub}</div>}
+              </button>
+            ))}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="flex-1 overflow-y-auto px-6 pt-5 pb-6">{body}</div>
+      {em && (
+        <a href={`tel:${em.phone.replace(/\s/g, "")}`} className="mx-4 mb-4 border border-rose-200 bg-rose-50 rounded-2xl p-3 flex items-center gap-3">
+          <span className="w-9 h-9 rounded-full bg-rose-600 text-white flex items-center justify-center"><Phone size={16} /></span>
+          <div className="flex-1">
+            <div className="text-sm font-bold text-rose-700">Emergenza</div>
+            <div className="text-xs text-rose-700">Ora chiama: {em.label} · {em.phone}</div>
+          </div>
+        </a>
+      )}
+    </div>
+  );
+}
+
+function SentBox({ text }) {
+  return (
+    <div className="bg-emerald-50 text-emerald-800 rounded-2xl p-5 text-center">
+      <Check size={28} className="mx-auto mb-2" />
+      <div className="text-sm font-semibold">{text}</div>
+    </div>
+  );
+}

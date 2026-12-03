@@ -1,0 +1,118 @@
+// Legge i calendari iCal degli appartamenti e crea le pulizie per ogni check-out.
+// - Tutti gli appartamenti: GET/POST /api/ical-sync?key=<CRON_SECRET>  (servizio esterno ogni 30 minuti, o cron di Vercel)
+// - Un solo appartamento:   POST /api/ical-sync {apartmentId}           (pulsante "Aggiorna ora" nell'app)
+// Se un appartamento ha un channel manager collegato, si usa solo quello.
+// Se una prenotazione sparisce dai calendari, la pulizia futura viene annullata e l'addetta avvisata.
+import { q, uuid } from "./_db.js";
+import { checkoutDates } from "./_ical.js";
+
+const isCM = (l) => String(l.platform || "").startsWith("Channel manager");
+const short = (d) => d.split("-").reverse().slice(0, 2).join("/");
+
+async function fetchIcs(url) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const r = await fetch(url, { signal: ctrl.signal, headers: { "User-Agent": "LavaBNB-Calendar/1.0" } });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return await r.text();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function notify(recipient, kind, text) {
+  await q(`insert into pz_notifications (id, recipient, kind, text) values ($1, $2, $3, $4)`, [uuid(), recipient, kind, text]);
+}
+
+// Stessa regola dell'app: addetta preferita se libera a quell'ora, altrimenti l'addetta libera con meno pulizie quel giorno
+async function pickCleaner(settings, apt, date, time) {
+  if (settings.autoAssign === false) return { cleanerId: null, assignedBy: null };
+  const day = await q(`select cleaner_id, time, helpers from pz_cleanings where date = $1 and status <> 'annullata'`, [date]);
+  const busy = (id) => day.some((c) => c.time === time && (c.cleaner_id === id || (c.helpers || []).some((h) => h.cleanerId === id)));
+  if (apt.preferred_cleaner_id && !busy(apt.preferred_cleaner_id)) return { cleanerId: apt.preferred_cleaner_id, assignedBy: "preferita" };
+  const cleaners = await q(`select id from pz_cleaners`);
+  const load = (id) => day.filter((c) => c.cleaner_id === id).length;
+  const free = cleaners.filter((c) => !busy(c.id)).sort((a, b) => load(a.id) - load(b.id));
+  return free[0] ? { cleanerId: free[0].id, assignedBy: "auto" } : { cleanerId: null, assignedBy: null };
+}
+
+async function syncApartment(apt, settings) {
+  const links = apt.ical_links || [];
+  const active = links.some(isCM) ? links.filter(isCM) : links;
+  if (!active.length) return { created: 0, cancelled: 0, errors: [] };
+  const dates = new Set();
+  const sources = {};
+  const errors = [];
+  for (const l of active) {
+    try {
+      const text = await fetchIcs(l.url);
+      // Sicurezza: un calendario senza nessun evento potrebbe essere un errore del portale; non si annulla nulla
+      if (!/BEGIN:VEVENT/.test(text)) errors.push(`${l.platform}: calendario vuoto`);
+      const src = String(l.platform || "iCal").replace("Channel manager (", "").replace(")", "");
+      checkoutDates(text, l.url).forEach((d) => { dates.add(d); sources[d] = sources[d] || src; });
+    } catch (e) {
+      errors.push(`${l.platform}: ${e.message}`);
+    }
+  }
+  let created = 0;
+  for (const date of [...dates].sort()) {
+    const exists = await q(`select 1 from pz_cleanings where apartment_id = $1 and date = $2`, [apt.id, date]);
+    if (exists.length) continue;
+    const time = apt.cleaning_from || "10:00";
+    const { cleanerId, assignedBy } = await pickCleaner(settings, apt, date, time);
+    const ins = await q(
+      `insert into pz_cleanings (id, apartment_id, date, time, source, cleaner_id, assigned_by, status)
+       values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (apartment_id, date) do nothing returning id`,
+      [uuid(), apt.id, date, time, sources[date], cleanerId, assignedBy, cleanerId ? "assegnata" : "da_assegnare"]
+    );
+    if (!ins.length) continue;
+    created++;
+    if (cleanerId) await notify(`cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${short(date)}`);
+    else await notify("admin", "assegnare", `Pulizia da assegnare: ${apt.name}, ${short(date)}`);
+  }
+  // Prenotazioni sparite (cancellate): solo se tutti i calendari sono stati letti senza errori
+  let cancelled = 0;
+  if (!errors.length) {
+    const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });
+    const future = await q(
+      `select id, date::text as date, cleaner_id from pz_cleanings
+        where apartment_id = $1 and date >= $2 and source <> 'Manuale' and status in ('assegnata', 'da_assegnare') and started_at is null`,
+      [apt.id, today]
+    );
+    for (const c of future) {
+      const d = String(c.date).slice(0, 10);
+      if (dates.has(d)) continue;
+      await q(`update pz_cleanings set status = 'annullata' where id = $1`, [c.id]);
+      cancelled++;
+      if (c.cleaner_id) await notify(`cleaner:${c.cleaner_id}`, "turno", `Pulizia annullata (prenotazione cancellata): ${apt.name}, ${short(d)}`);
+    }
+  }
+  return { created, cancelled, errors };
+}
+
+export default async function handler(req, res) {
+  try {
+    const key = req.query.key || (req.headers.authorization || "").replace(/^Bearer /, "");
+    const all = !!process.env.CRON_SECRET && key === process.env.CRON_SECRET;
+    const apartmentId = (req.body && req.body.apartmentId) || null;
+    if (!all && !apartmentId) return res.status(401).json({ error: "Chiave mancante o non valida" });
+
+    const settings = ((await q(`select data from pz_settings where id = 1`))[0] || {}).data || {};
+    const apts = all
+      ? await q(`select a.* from pz_apartments a join pz_services s on s.client_id = a.client_id where s.pulizie`)
+      : await q(`select * from pz_apartments where id = $1`, [apartmentId]);
+    let created = 0, cancelled = 0;
+    const errors = [];
+    for (const apt of apts) {
+      const r = await syncApartment(apt, settings);
+      created += r.created;
+      cancelled += r.cancelled;
+      r.errors.forEach((e) => errors.push(`${apt.name} · ${e}`));
+    }
+    return res.status(200).json({ ok: true, apartments: apts.length, created, cancelled, errors });
+  } catch (e) {
+    console.error("api/ical-sync", e);
+    return res.status(500).json({ error: e.message || "Errore del server" });
+  }
+}

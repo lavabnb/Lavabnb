@@ -102,6 +102,7 @@ const STATUS_BADGE = {
   da_assegnare: { label: "Da assegnare", cls: "bg-rose-50 text-rose-700" },
   assegnata: { label: "Assegnata", cls: "bg-blue-50 text-blue-700" },
   fatta: { label: "Fatta", cls: "bg-gray-100 text-gray-600" },
+  annullata: { label: "Annullata", cls: "bg-gray-100 text-gray-500 line-through" },
   da_valutare: { label: "Da valutare", cls: "bg-amber-50 text-amber-700" },
 };
 function Badge({ kind }) {
@@ -177,6 +178,37 @@ export function ServiziExtraCard({ client }) {
         </div>
         <Toggle on={!!sv.guida} onChange={(v) => P.setService(client.id, "guida", v)} />
       </div>
+      {sv.pulizie && (
+        <div className="border-t border-gray-100 pt-3 mt-1">
+          <div className="text-xs font-bold text-gray-700 mb-2">Prezzo a pulizia per appartamento</div>
+          {s.apartments.filter((a) => a.clientId === client.id).length === 0 && (
+            <p className="text-xs text-gray-500">Il cliente non ha ancora inserito appartamenti (Pulizie → Impostazioni).</p>
+          )}
+          {s.apartments.filter((a) => a.clientId === client.id).map((a) => (
+            <div key={a.id} className="flex items-center gap-2 py-1.5">
+              <span className="flex-1 text-sm text-gray-800 truncate">{a.name}</span>
+              <span className="text-sm text-gray-500">€</span>
+              <input type="number" min="0" step="0.5" value={a.price} onChange={(e) => P.updateApartment(a.id, { price: Number(e.target.value) || 0 })} className="w-20 border border-gray-300 rounded-lg px-2 py-1.5 text-sm text-right" />
+            </div>
+          ))}
+        </div>
+      )}
+      <SaveBanner />
+    </div>
+  );
+}
+
+// Avvisi di salvataggio e di configurazione del database
+export function SaveBanner() {
+  const s = P.usePulizie();
+  if (s.setupNeeded) {
+    return <div className="border border-amber-200 bg-amber-50 rounded-xl p-3 my-3 text-xs text-amber-900">Le tabelle per pulizie e guida non ci sono ancora nel database: esegui il file <b>sql/pulizie-guida-fatture.sql</b> nella console di Neon.</div>;
+  }
+  if (!s.saveError) return null;
+  return (
+    <div className="border border-rose-200 bg-rose-50 rounded-xl p-3 my-3 text-xs text-rose-800 flex items-start gap-2">
+      <span className="flex-1">{s.saveError}</span>
+      <button onClick={P.clearSaveError} className="font-bold">Ok</button>
     </div>
   );
 }
@@ -191,7 +223,7 @@ export function PulizieAdminScreen({ clients }) {
   const [cleanerOpen, setCleanerOpen] = useState(null);
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState({ name: "", email: "", phone: "" });
-  const toAssign = s.cleanings.filter((c) => c.status !== "fatta" && !c.cleanerId);
+  const toAssign = s.cleanings.filter((c) => c.status === "da_assegnare" && !c.cleanerId);
   const toPay = P.bonusesOf(s).filter((b) => !b.paid);
   const activeClients = clients.filter((c) => s.services[c.id]?.pulizie);
   const cleanerName = (id) => s.cleaners.find((c) => c.id === id)?.name;
@@ -210,6 +242,7 @@ export function PulizieAdminScreen({ clients }) {
   return (
     <div className="px-6 pt-5 pb-8">
       <Header title="Pulizie" subtitle={`${activeClients.length} clienti con servizio attivo`} />
+      <SaveBanner />
       {(toAssign.length > 0 || toPay.length > 0) && (
         <div className="space-y-2 mb-4">
           {toAssign.length > 0 && (
@@ -248,7 +281,7 @@ export function PulizieAdminScreen({ clients }) {
             const st = P.cleanerStats(s, cl.id);
             const b = P.bonusesOf(s, cl.id);
             const due = b.filter((x) => !x.paid).reduce((t, x) => t + x.amount, 0);
-            const upcoming = s.cleanings.filter((c) => c.status !== "fatta" && (c.cleanerId === cl.id || (c.helpers || []).some((h) => h.cleanerId === cl.id))).length;
+            const upcoming = s.cleanings.filter((c) => !["fatta", "annullata"].includes(c.status) && (c.cleanerId === cl.id || (c.helpers || []).some((h) => h.cleanerId === cl.id))).length;
             return (
               <Card key={cl.id} onClick={() => setCleanerOpen(cl.id)}>
                 <div className="flex items-center gap-3">
@@ -278,7 +311,7 @@ export function PulizieAdminScreen({ clients }) {
               <Input placeholder="Nome e cognome" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
               <Input placeholder="Email (per l'accesso)" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
               <Input placeholder="Telefono" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
-              <p className="text-[11px] text-gray-500">Riceverà un'email per scegliere la password e accedere con il suo account.</p>
+              <p className="text-[11px] text-gray-500">Poi dille di aprire l'app e scegliere "Sei un'addetta alle pulizie? Attiva il tuo account", con questa stessa email.</p>
               <div className="flex gap-2 pt-1">
                 <button onClick={() => setAdding(false)} className="flex-1 border border-gray-300 rounded-lg py-2 text-sm font-semibold">Annulla</button>
                 <button onClick={() => { if (!form.name.trim()) return; P.addCleaner(form); setForm({ name: "", email: "", phone: "" }); setAdding(false); }} className="flex-1 bg-gray-900 text-white rounded-lg py-2 text-sm font-semibold">Crea account</button>
@@ -379,6 +412,7 @@ function AdminCleaningDetail({ cleaning: c, clients, onBack }) {
     <div className="px-6 pt-5 pb-8">
       <Header title={apt.name} subtitle={`${client?.name || ""} · ${dayLabel(c.date)} · ${c.time} · da ${c.source}`} onBack={onBack} right={<Badge kind={c.status} />} />
       {c.note && <div className="border border-amber-200 bg-amber-50 rounded-2xl p-3 mb-3 text-sm text-amber-800"><b>Nota dell'host:</b> {c.note}</div>}
+      {c.status !== "fatta" && c.status !== "annullata" && <CancelCleaning cleaning={c} onDone={onBack} />}
 
       <div className="border border-gray-200 rounded-2xl p-4 mb-3">
         <div className="text-sm font-bold text-gray-900 mb-2">Addetta</div>
@@ -542,6 +576,7 @@ export function PulizieHostScreen({ client }) {
   return (
     <div className="px-6 pt-5 pb-8 relative">
       <Header title="Pulizie" subtitle="Generate dai calendari dei tuoi annunci" />
+      <SaveBanner />
       <Tabs items={[{ key: "calendario", label: "Calendario" }, { key: "impostazioni", label: "Impostazioni" }]} active={tab} onChange={setTab} />
 
       {tab === "calendario" && (
@@ -611,6 +646,22 @@ function CleaningDetail({ cleaning: c, onBack }) {
           ))}
         </div>
       )}
+      {c.status !== "fatta" && c.status !== "annullata" && <CancelCleaning cleaning={c} onDone={onBack} />}
+    </div>
+  );
+}
+
+// Annulla una pulizia (es. prenotazione cancellata o data solo bloccata): resta annullata anche ai prossimi aggiornamenti dei calendari
+function CancelCleaning({ cleaning, onDone }) {
+  const [ask, setAsk] = useState(false);
+  if (!ask) return <button onClick={() => setAsk(true)} className="w-full text-rose-600 text-sm font-semibold py-3">Annulla questa pulizia</button>;
+  return (
+    <div className="border border-rose-200 bg-rose-50 rounded-xl p-3 mt-2">
+      <p className="text-sm text-rose-800 mb-2">Annullare la pulizia? L'addetta riceverà un avviso.</p>
+      <div className="flex gap-2">
+        <button onClick={() => setAsk(false)} className="flex-1 bg-white border border-gray-300 rounded-lg py-2 text-sm font-semibold">No</button>
+        <button onClick={() => { P.cancelCleaning(cleaning.id); onDone(); }} className="flex-1 bg-rose-600 text-white rounded-lg py-2 text-sm font-semibold">Sì, annulla</button>
+      </div>
     </div>
   );
 }
@@ -650,6 +701,12 @@ function ManualCleaningSheet({ apartments, onClose }) {
 
 function ApartmentSettings({ apt, cleaners, onBack }) {
   const [newLink, setNewLink] = useState("");
+  const [syncMsg, setSyncMsg] = useState("");
+  const doSync = async () => {
+    setSyncMsg("Leggo i calendari…");
+    const r = await P.syncIcal(apt.id);
+    setSyncMsg(r && r.ok ? (r.created ? `Calendari aggiornati: ${r.created} nuove pulizie.` : "Calendari aggiornati: nessuna nuova pulizia.") : `Aggiornamento non riuscito: ${(r && r.error) || "riprova"}`);
+  };
   const up = (f) => P.updateApartment(apt.id, f);
   const platformOf = (url) => {
     const u = url.toLowerCase();
@@ -691,14 +748,15 @@ function ApartmentSettings({ apt, cleaners, onBack }) {
               if (!newLink.trim()) return;
               up({ icalLinks: [...apt.icalLinks, { id: `i${Date.now()}`, platform: platformOf(newLink), url: newLink.trim() }] });
               setNewLink("");
-              P.syncIcal(apt.id);
+              setTimeout(doSync, 50);
             }}
             className="bg-gray-900 text-white rounded-lg px-3 text-sm font-semibold shrink-0"
           >
             Aggiungi
           </button>
         </div>
-        <button onClick={() => P.syncIcal(apt.id)} className="text-xs font-semibold text-gray-500 mt-3 flex items-center gap-1"><RefreshCw size={12} /> Aggiorna ora</button>
+        <button onClick={doSync} className="text-xs font-semibold text-gray-600 mt-3 flex items-center gap-1"><RefreshCw size={12} /> Aggiorna ora</button>
+        {syncMsg && <p className="text-xs text-gray-700 mt-2">{syncMsg}</p>}
       </div>
       <div className="border border-gray-200 rounded-2xl p-4 mb-4 space-y-3">
         <div className="text-sm font-bold text-gray-900">Dopo ogni check-out</div>
@@ -875,7 +933,7 @@ export function GuidaHostScreen({ client }) {
   };
   const back = () => setPage(null);
 
-  const videoLimits = { used: P.videosUsed(s, client.id, editing?.item?.id), max: s.settings.videoMaxPerClient, maxMb: s.settings.videoMaxMb };
+  const videoLimits = { used: P.videosUsed(s, client.id, editing?.item?.id), max: s.settings.videoMaxPerClient, maxMb: s.settings.videoMaxMb, aptId };
   if (editing) return <EditItem kind={editing.kind} item={editing.item} guide={g} onSave={save} onClose={() => setEditing(null)} videoLimits={videoLimits} />;
 
   if (page === "qr") {
@@ -999,6 +1057,7 @@ export function GuidaHostScreen({ client }) {
   return (
     <div className="px-6 pt-5 pb-8">
       <Header title={single ? "Guida ospiti" : apt.name} subtitle="Quello che vedono gli ospiti con il QR code" onBack={single ? undefined : () => setAptId(null)} />
+      <SaveBanner />
 
       <div className="bg-gray-900 text-white rounded-2xl p-4 mb-5">
         <div className="flex items-center justify-between mb-1">
@@ -1044,13 +1103,32 @@ function VideoField({ value, onChange, limits }) {
   const [tooBig, setTooBig] = useState(false);
   const { used, max, maxMb } = limits;
   const full = !value.videoFile && used >= max;
-  const pick = (e) => {
+  const [busy, setBusy] = useState(0);
+  const [upErr, setUpErr] = useState("");
+  const pick = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file || full) return;
     if (file.size > maxMb * 1024 * 1024) return setTooBig(true);
     setTooBig(false);
-    onChange({ videoFile: { url: URL.createObjectURL(file), name: file.name, sizeMb: Math.round(file.size / 1048576) } });
+    setUpErr("");
+    const meta = { name: file.name, sizeMb: Math.round(file.size / 1048576) };
+    if (P.getState().demo) return onChange({ videoFile: { url: URL.createObjectURL(file), ...meta } });
+    try {
+      setBusy(1);
+      const { upload } = await import("@vercel/blob/client");
+      const blob = await upload(`guide/${limits.aptId}/${file.name}`, file, {
+        access: "public",
+        handleUploadUrl: "/api/video-upload",
+        clientPayload: JSON.stringify({ apartmentId: limits.aptId, sectionId: value.id }),
+        onUploadProgress: (p) => setBusy(Math.max(1, Math.round(p.percentage))),
+      });
+      onChange({ videoFile: { url: blob.url, ...meta } });
+    } catch (err) {
+      setUpErr("Caricamento non riuscito: " + (err.message || "riprova"));
+    } finally {
+      setBusy(0);
+    }
   };
   return (
     <div className="mb-4">
@@ -1079,6 +1157,8 @@ function VideoField({ value, onChange, limits }) {
           <span className="text-[11px] text-gray-600">Massimo {maxMb} MB · consigliato: meno di 1 minuto, qualità 720p</span>
         </button>
       )}
+      {busy > 0 && <p className="text-xs text-gray-700 mt-1.5">Caricamento del video… {busy}%. Non chiudere la pagina.</p>}
+      {upErr && <p className="text-xs text-rose-600 mt-1.5">{upErr}</p>}
       {tooBig && <p className="text-xs text-rose-600 mt-1.5">Il video supera i {maxMb} MB. Accorcialo o registralo in qualità più bassa (720p).</p>}
       <details className="mt-2" open={!!value.video && !value.videoFile}>
         <summary className="text-xs font-semibold text-gray-500 cursor-pointer">Oppure usa un link YouTube</summary>
@@ -1331,6 +1411,7 @@ export function AddettaView({ cleanerId, onLogout }) {
           </div>
         </div>
         <p className="text-gray-500 text-sm mb-4">I tuoi turni di pulizia</p>
+        <SaveBanner />
         {news(KINDS.turni)}
         <TurniCalendar cleanings={mine} apt={apt} onOpen={setOpenId} meId={cleanerId} cleanerName={cleanerName} />
       </div>
@@ -1364,7 +1445,7 @@ export function AddettaView({ cleanerId, onLogout }) {
               <div className="text-sm font-semibold text-gray-900">{r.clientName || "B&B Casa Marina"}</div>
               <div className="flex">{[1, 2, 3, 4, 5].map((n) => <Star key={n} size={14} className={n <= r.rating ? "text-amber-400 fill-amber-400" : "text-gray-300"} />)}</div>
             </div>
-            <div className="text-xs text-gray-500">{dayLabel(r.date)} · Ospiti: {r.guests.toLowerCase()}{r.rating === 5 ? ` · premio ${r.bonus ?? s.settings.bonusPerFive} €${s.paidBonuses[r.id] ? " ricevuto" : " in arrivo"}` : ""}</div>
+            <div className="text-xs text-gray-500">{dayLabel(r.date)} · Ospiti: {r.guests.toLowerCase()}{r.rating === 5 ? ` · premio ${r.bonus ?? s.settings.bonusPerFive} €${r.bonusPaid ? " ricevuto" : " in arrivo"}` : ""}</div>
             {r.note && <div className="text-xs text-gray-700 mt-1">“{r.note}”</div>}
           </div>
         ))}
@@ -1430,7 +1511,8 @@ function longDay(iso) {
   return `${GIORNI_LUNGHI[d.getDay()]} ${d.getDate()} ${MESI[d.getMonth()]}`;
 }
 
-function TurniCalendar({ cleanings, apt, onOpen, variant = "addetta", cleanerName, meId }) {
+function TurniCalendar({ cleanings: allCleanings, apt, onOpen, variant = "addetta", cleanerName, meId }) {
+  const cleanings = allCleanings.filter((c) => c.status !== "annullata");
   const today = P.todayISO();
   const [mode, setMode] = useState("giorno");
   const [day, setDay] = useState(today);
@@ -1659,10 +1741,11 @@ function HoursPanel({ cleanerId, admin }) {
             <select value={upMonth} onChange={(e) => setUpMonth(e.target.value)} className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white capitalize">
               {[0, -1, -2, -3].map((n) => { const k = moveMonth(monthOf(), n); return <option key={k} value={k}>{monthName(k)}</option>; })}
             </select>
-            <input ref={fileRef} type="file" accept="application/pdf,image/*" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) P.addPayslip(cleanerId, upMonth, file); }} />
+            <input ref={fileRef} type="file" accept="application/pdf,image/*" className="hidden" onChange={async (e) => { const file = e.target.files?.[0]; e.target.value = ""; if (!file) return; setErr(""); const r = await P.addPayslip(cleanerId, upMonth, file); if (r && !r.ok) setErr(r.error); }} />
             <button onClick={() => fileRef.current?.click()} className="bg-gray-900 text-white rounded-lg px-3 text-sm font-bold shrink-0">Carica PDF</button>
           </div>
-          <p className="text-[11px] text-gray-600 mt-2">La vede solo {cleaner?.name.split(" ")[0]} nel suo account, e riceve una notifica.</p>
+          <p className="text-[11px] text-gray-600 mt-2">La vede solo {cleaner?.name.split(" ")[0]} nel suo account, e riceve una notifica. PDF fino a 3 MB.</p>
+          {err && <p className="text-xs text-rose-600 mt-1">{err}</p>}
         </div>
       )}
       {slips.length === 0 && <p className="text-sm text-gray-500">Nessuna busta paga caricata.</p>}
@@ -1673,8 +1756,8 @@ function HoursPanel({ cleanerId, admin }) {
             <div className="text-sm font-bold text-gray-900 capitalize">{monthName(p.month)}</div>
             <div className="text-[11px] text-gray-600 truncate">{p.fileName}</div>
           </div>
-          {p.url ? (
-            <a href={p.url} target="_blank" rel="noreferrer" className="text-xs font-bold border border-gray-300 rounded-full px-3 py-1.5">Apri</a>
+          {p.url || !s.demo ? (
+            <button onClick={() => P.openPayslip(p)} className="text-xs font-bold border border-gray-300 rounded-full px-3 py-1.5">Apri</button>
           ) : (
             <span className="text-[11px] text-gray-500">Esempio</span>
           )}
@@ -1773,7 +1856,10 @@ export function GuidaOspiteView({ apartmentId, initialPage }) {
             <p className="text-xs text-gray-500 mb-3">L'host te l'ha inviato nel messaggio di prenotazione.</p>
             <Input value={pin} inputMode="numeric" maxLength={6} className="text-center text-lg tracking-widest" onChange={(e) => { setPin(e.target.value); setPinErr(""); }} />
             {pinErr && <p className="text-xs text-rose-600 mt-2">{pinErr}</p>}
-            <button onClick={() => (pin === g.pin ? setUnlocked(true) : setPinErr("PIN non corretto. Riprova."))} className="w-full bg-gray-900 text-white rounded-xl py-3 font-bold mt-3">Sblocca</button>
+            <button onClick={async () => {
+              const ok = s.guest ? await P.unlockGuest(apartmentId, pin) : pin === g.pin;
+              ok ? setUnlocked(true) : setPinErr("PIN non corretto. Riprova.");
+            }} className="w-full bg-gray-900 text-white rounded-xl py-3 font-bold mt-3">Sblocca</button>
           </div>
         ) : (
           <>

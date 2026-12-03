@@ -1,0 +1,367 @@
+-- =====================================================================
+-- LavaBNB · Pulizie, Guida ospiti, Fatture
+-- Da eseguire UNA VOLTA nella console SQL di Neon (SQL Editor).
+-- Crea solo tabelle nuove con prefisso pz_: non modifica le tabelle esistenti.
+-- Si può rieseguire senza danni (usa "if not exists" / "or replace").
+-- =====================================================================
+
+-- ---------- Funzioni di supporto per i permessi ----------
+-- Utente collegato è staff della lavanderia?
+create or replace function pz_is_staff() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from staff where user_id::text = auth.user_id());
+$$;
+
+-- Clienti (strutture) dell'utente collegato
+create or replace function pz_my_client_ids() returns setof text
+language sql stable security definer set search_path = public as $$
+  select id::text from clients where user_id::text = auth.user_id();
+$$;
+
+-- ---------- Tabelle ----------
+create table if not exists pz_settings (
+  id int primary key default 1 check (id = 1),
+  data jsonb not null default '{}'::jsonb
+);
+insert into pz_settings (id, data)
+values (1, '{"reviewEvery":10,"bonusPerFive":5,"autoAssign":true,"videoMaxPerClient":2,"videoMaxMb":50}')
+on conflict (id) do nothing;
+
+create table if not exists pz_services (
+  client_id text primary key,
+  pulizie boolean not null default false,
+  guida boolean not null default false
+);
+
+create table if not exists pz_cleaners (
+  id text primary key default gen_random_uuid()::text,
+  user_id text unique,
+  name text not null,
+  email text not null unique,
+  phone text default '',
+  tip_links jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+-- Addetta collegata all'utente attuale
+create or replace function pz_my_cleaner_id() returns text
+language sql stable security definer set search_path = public as $$
+  select id from pz_cleaners where user_id = auth.user_id() limit 1;
+$$;
+
+create table if not exists pz_apartments (
+  id text primary key default gen_random_uuid()::text,
+  client_id text not null,
+  name text not null default '',
+  address text not null default '',
+  ical_links jsonb not null default '[]'::jsonb,
+  checkout_time text not null default '10:00',
+  cleaning_from text not null default '10:00',
+  cleaning_to text not null default '13:00',
+  kit text not null default '',
+  auto_order boolean not null default true,
+  preferred_cleaner_id text references pz_cleaners(id) on delete set null,
+  price numeric(10,2) not null default 0,
+  created_at timestamptz not null default now()
+);
+create index if not exists pz_apartments_client on pz_apartments(client_id);
+
+create table if not exists pz_cleanings (
+  id text primary key default gen_random_uuid()::text,
+  apartment_id text not null references pz_apartments(id) on delete cascade,
+  date date not null,
+  time text not null default '10:00',
+  source text not null default '',
+  note text default '',
+  cleaner_id text references pz_cleaners(id) on delete set null,
+  assigned_by text,
+  helpers jsonb not null default '[]'::jsonb,
+  status text not null default 'da_assegnare',
+  checklist jsonb not null default '{}'::jsonb,
+  started_at timestamptz,
+  ended_at timestamptz,
+  duration_min int,
+  created_at timestamptz not null default now(),
+  unique (apartment_id, date)
+);
+create index if not exists pz_cleanings_date on pz_cleanings(date);
+
+-- Appartamenti in cui l'addetta collegata ha almeno una pulizia (per leggerne nome e indirizzo)
+create or replace function pz_my_cleaner_apartment_ids() returns setof text
+language sql stable security definer set search_path = public as $$
+  select distinct c.apartment_id from pz_cleanings c
+  where c.cleaner_id = pz_my_cleaner_id()
+     or c.helpers @> jsonb_build_array(jsonb_build_object('cleanerId', pz_my_cleaner_id()));
+$$;
+create or replace function pz_my_apartment_ids() returns setof text
+language sql stable security definer set search_path = public as $$
+  select id from pz_apartments where client_id in (select pz_my_client_ids());
+$$;
+
+create table if not exists pz_reviews (
+  id text primary key default gen_random_uuid()::text,
+  client_id text not null,
+  client_name text not null default '',
+  cleaner_id text not null references pz_cleaners(id) on delete cascade,
+  date date not null default current_date,
+  rating int not null check (rating between 1 and 5),
+  guests text not null default '',
+  note text not null default '',
+  covered int not null default 0,
+  bonus numeric(10,2) not null default 0,
+  bonus_paid boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists pz_hour_adjustments (
+  id text primary key default gen_random_uuid()::text,
+  cleaner_id text not null references pz_cleaners(id) on delete cascade,
+  date date not null,
+  minutes int not null,
+  note text not null default ''
+);
+
+create table if not exists pz_payslips (
+  id text primary key default gen_random_uuid()::text,
+  cleaner_id text not null references pz_cleaners(id) on delete cascade,
+  month text not null,
+  file_name text not null,
+  mime text not null default 'application/pdf',
+  file_data text not null,           -- file in base64 (PDF piccoli)
+  created_at timestamptz not null default now(),
+  unique (cleaner_id, month)
+);
+
+create table if not exists pz_notifications (
+  id text primary key default gen_random_uuid()::text,
+  recipient text not null,           -- 'admin' | 'cleaner:<id>' | 'client:<id>'
+  kind text not null,
+  text text not null,
+  read boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index if not exists pz_notifications_recipient on pz_notifications(recipient);
+
+create table if not exists pz_guides (
+  apartment_id text primary key references pz_apartments(id) on delete cascade,
+  data jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists pz_requests (
+  id text primary key default gen_random_uuid()::text,
+  apartment_id text not null references pz_apartments(id) on delete cascade,
+  type text not null,
+  text text not null,
+  status text not null default 'nuova',
+  created_at timestamptz not null default now()
+);
+
+create table if not exists pz_company (
+  id int primary key default 1 check (id = 1),
+  data jsonb not null default '{}'::jsonb,
+  next_number int not null default 1,
+  year int not null default extract(year from now())::int
+);
+insert into pz_company (id, data) values (1, '{"denominazione":"Lavabnb di Yegor Horbach","regimeFiscale":"RF01"}')
+on conflict (id) do nothing;
+
+create table if not exists pz_invoices (
+  id text primary key default gen_random_uuid()::text,
+  numero text not null,
+  anno int not null,
+  progressivo int not null,
+  data date not null default current_date,
+  client_id text,
+  buyer jsonb not null,
+  seller jsonb not null,
+  lines jsonb not null,
+  imponibile numeric(12,2) not null,
+  iva numeric(12,2) not null,
+  totale numeric(12,2) not null,
+  order_ids jsonb not null default '[]'::jsonb,
+  cleaning_ids jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now(),
+  unique (anno, progressivo)
+);
+
+-- Il prezzo a pulizia e il cliente di un appartamento li cambia solo la lavanderia
+create or replace function pz_protect_apartment() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if not pz_is_staff() then
+    if tg_op = 'UPDATE' then
+      new.price := old.price;
+      new.client_id := old.client_id;
+    else
+      new.price := 0;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists pz_protect_apartment on pz_apartments;
+create trigger pz_protect_apartment before insert or update on pz_apartments
+  for each row execute function pz_protect_apartment();
+
+-- ---------- Funzioni chiamate dall'app ----------
+-- Ruolo dell'utente: 'staff', 'addetta' oppure null
+create or replace function pz_whoami() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select case
+    when pz_is_staff() then jsonb_build_object('role', 'staff')
+    when pz_my_cleaner_id() is not null then jsonb_build_object('role', 'addetta', 'cleanerId', pz_my_cleaner_id())
+    else jsonb_build_object('role', null)
+  end;
+$$;
+
+-- L'addetta che si registra con la stessa email inserita dalla lavanderia viene collegata al suo profilo
+create or replace function pz_claim_cleaner() returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare
+  v_email text;
+  v_id text;
+begin
+  if auth.user_id() is null then
+    return jsonb_build_object('ok', false, 'error', 'Non sei collegato');
+  end if;
+  v_email := lower(coalesce(auth.session() ->> 'email', ''));
+  if v_email = '' then
+    begin
+      execute 'select lower(email) from neon_auth."user" where id::text = $1' into v_email using auth.user_id();
+    exception when others then
+      v_email := '';
+    end;
+  end if;
+  if coalesce(v_email, '') = '' then
+    return jsonb_build_object('ok', false, 'error', 'Email dell''account non trovata');
+  end if;
+  update pz_cleaners set user_id = auth.user_id()
+   where lower(email) = v_email and (user_id is null or user_id = auth.user_id())
+   returning id into v_id;
+  if v_id is null then
+    return jsonb_build_object('ok', false, 'error', 'Questa email non è abilitata come addetta: chiedi alla lavanderia');
+  end if;
+  return jsonb_build_object('ok', true, 'cleanerId', v_id);
+end;
+$$;
+
+-- Numero progressivo della fattura (riparte da 1 a ogni nuovo anno)
+create or replace function pz_next_invoice_number() returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare
+  v_year int := extract(year from now())::int;
+  v_num int;
+begin
+  if not pz_is_staff() then
+    raise exception 'Solo la lavanderia può creare fatture';
+  end if;
+  update pz_company
+     set next_number = case when year = v_year then next_number + 1 else 2 end,
+         year = v_year
+   where id = 1
+  returning next_number - 1 into v_num;
+  return jsonb_build_object('numero', v_num, 'anno', v_year);
+end;
+$$;
+
+-- ---------- Permessi (Row Level Security) ----------
+do $$
+declare t text;
+begin
+  foreach t in array array['pz_settings','pz_services','pz_cleaners','pz_apartments','pz_cleanings','pz_reviews',
+    'pz_hour_adjustments','pz_payslips','pz_notifications','pz_guides','pz_requests','pz_company','pz_invoices']
+  loop
+    execute format('alter table %I enable row level security', t);
+    execute format('grant select, insert, update, delete on %I to authenticated', t);
+  end loop;
+end $$;
+grant execute on function pz_is_staff(), pz_my_client_ids(), pz_my_cleaner_id(), pz_my_cleaner_apartment_ids(),
+  pz_my_apartment_ids(), pz_whoami(), pz_claim_cleaner(), pz_next_invoice_number() to authenticated;
+
+-- Elimina e ricrea le regole, così il file si può rieseguire
+do $$
+declare r record;
+begin
+  for r in select policyname, tablename from pg_policies where schemaname = 'public' and tablename like 'pz\_%' loop
+    execute format('drop policy %I on %I', r.policyname, r.tablename);
+  end loop;
+end $$;
+
+-- Impostazioni: tutti le leggono, solo la lavanderia le cambia
+create policy pz_settings_read on pz_settings for select to authenticated using (true);
+create policy pz_settings_write on pz_settings for update to authenticated using (pz_is_staff()) with check (pz_is_staff());
+
+-- Servizi sbloccati: la lavanderia gestisce, il cliente legge i propri
+create policy pz_services_read on pz_services for select to authenticated
+  using (pz_is_staff() or client_id in (select pz_my_client_ids()));
+create policy pz_services_write on pz_services for all to authenticated using (pz_is_staff()) with check (pz_is_staff());
+
+-- Addette: tutti i collegati vedono i nomi (servono all'host); l'addetta modifica il proprio profilo (link mance)
+create policy pz_cleaners_read on pz_cleaners for select to authenticated using (true);
+create policy pz_cleaners_staff on pz_cleaners for all to authenticated using (pz_is_staff()) with check (pz_is_staff());
+create policy pz_cleaners_self on pz_cleaners for update to authenticated
+  using (id = pz_my_cleaner_id()) with check (id = pz_my_cleaner_id());
+
+-- Appartamenti: lavanderia tutto, cliente i suoi, addetta legge quelli dove lavora
+create policy pz_apartments_read on pz_apartments for select to authenticated
+  using (pz_is_staff() or client_id in (select pz_my_client_ids()) or id in (select pz_my_cleaner_apartment_ids()));
+create policy pz_apartments_write on pz_apartments for all to authenticated
+  using (pz_is_staff() or client_id in (select pz_my_client_ids()))
+  with check (pz_is_staff() or client_id in (select pz_my_client_ids()));
+
+-- Pulizie
+create policy pz_cleanings_read on pz_cleanings for select to authenticated
+  using (pz_is_staff()
+    or apartment_id in (select pz_my_apartment_ids())
+    or cleaner_id = pz_my_cleaner_id()
+    or helpers @> jsonb_build_array(jsonb_build_object('cleanerId', pz_my_cleaner_id())));
+create policy pz_cleanings_insert on pz_cleanings for insert to authenticated
+  with check (pz_is_staff() or apartment_id in (select pz_my_apartment_ids()));
+create policy pz_cleanings_update on pz_cleanings for update to authenticated
+  using (pz_is_staff()
+    or apartment_id in (select pz_my_apartment_ids())
+    or cleaner_id = pz_my_cleaner_id()
+    or helpers @> jsonb_build_array(jsonb_build_object('cleanerId', pz_my_cleaner_id())))
+  with check (true);
+create policy pz_cleanings_delete on pz_cleanings for delete to authenticated
+  using (pz_is_staff() or apartment_id in (select pz_my_apartment_ids()));
+
+-- Valutazioni: l'host le scrive per sé, l'addetta legge le proprie, la lavanderia tutto
+create policy pz_reviews_read on pz_reviews for select to authenticated
+  using (pz_is_staff() or client_id in (select pz_my_client_ids()) or cleaner_id = pz_my_cleaner_id());
+create policy pz_reviews_insert on pz_reviews for insert to authenticated
+  with check (pz_is_staff() or client_id in (select pz_my_client_ids()));
+create policy pz_reviews_staff on pz_reviews for update to authenticated using (pz_is_staff()) with check (pz_is_staff());
+
+-- Ore e buste paga: solo lavanderia e addetta interessata
+create policy pz_hours_read on pz_hour_adjustments for select to authenticated
+  using (pz_is_staff() or cleaner_id = pz_my_cleaner_id());
+create policy pz_hours_staff on pz_hour_adjustments for all to authenticated using (pz_is_staff()) with check (pz_is_staff());
+create policy pz_payslips_read on pz_payslips for select to authenticated
+  using (pz_is_staff() or cleaner_id = pz_my_cleaner_id());
+create policy pz_payslips_staff on pz_payslips for all to authenticated using (pz_is_staff()) with check (pz_is_staff());
+
+-- Notifiche: ognuno vede le proprie; chiunque collegato può crearne
+create policy pz_notif_read on pz_notifications for select to authenticated
+  using ((recipient = 'admin' and pz_is_staff())
+    or recipient = 'cleaner:' || coalesce(pz_my_cleaner_id(), '-')
+    or recipient in (select 'client:' || x from pz_my_client_ids() x));
+create policy pz_notif_update on pz_notifications for update to authenticated
+  using ((recipient = 'admin' and pz_is_staff())
+    or recipient = 'cleaner:' || coalesce(pz_my_cleaner_id(), '-')
+    or recipient in (select 'client:' || x from pz_my_client_ids() x))
+  with check (true);
+create policy pz_notif_insert on pz_notifications for insert to authenticated with check (true);
+
+-- Guide e richieste degli ospiti: lavanderia e host proprietario
+create policy pz_guides_all on pz_guides for all to authenticated
+  using (pz_is_staff() or apartment_id in (select pz_my_apartment_ids()))
+  with check (pz_is_staff() or apartment_id in (select pz_my_apartment_ids()));
+create policy pz_requests_all on pz_requests for all to authenticated
+  using (pz_is_staff() or apartment_id in (select pz_my_apartment_ids()))
+  with check (pz_is_staff() or apartment_id in (select pz_my_apartment_ids()));
+
+-- Dati aziendali e fatture: solo la lavanderia
+create policy pz_company_staff on pz_company for all to authenticated using (pz_is_staff()) with check (pz_is_staff());
+create policy pz_invoices_staff on pz_invoices for all to authenticated using (pz_is_staff()) with check (pz_is_staff());

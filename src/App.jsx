@@ -36,7 +36,18 @@ import {
   GuidaOspiteView,
 } from "./pulizie/PulizieScreens.jsx";
 import InvoiceBuilder from "./fatture/InvoiceBuilder.jsx";
-import { usePulizie, cleanerForUser, resetSession, pendingReview, bonusesOf } from "./pulizie/pulizieStore";
+import {
+  usePulizie,
+  cleanerForUser,
+  resetSession,
+  pendingReview,
+  bonusesOf,
+  loadFromDb,
+  resetStore,
+  claimCleaner,
+  loadGuest,
+  refreshIfIdle,
+} from "./pulizie/pulizieStore";
 
 // ---------- Date helpers ----------
 // Nota: le date sono sempre gestite come data LOCALE (ora italiana).
@@ -3939,7 +3950,7 @@ function LavanderiaView({ data, actions }) {
   // Avvisi del servizio pulizie: pulizie da assegnare e premi da pagare
   const pulizieState = usePulizie();
   const pulizieAlerts =
-    pulizieState.cleanings.filter((c) => c.status !== "fatta" && !c.cleanerId).length +
+    pulizieState.cleanings.filter((c) => c.status === "da_assegnare" && !c.cleanerId).length +
     bonusesOf(pulizieState).filter((b) => !b.paid).length;
 
   const navItems = [
@@ -5113,6 +5124,44 @@ function MessaggiScreen({ notifications, title = "Messaggi", subtitle = "Notific
 }
 
 // ================= AUTENTICAZIONE CLIENTE =================
+// Le addette alle pulizie attivano da sole l'account con l'email inserita dalla lavanderia
+function CleanerSignupForm({ onSubmit, onCancel }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    setError("");
+    if (!email.trim() || !password) return setError("Compila email e password.");
+    if (password.length < 8) return setError("La password deve avere almeno 8 caratteri.");
+    if (password !== confirmPassword) return setError("Le password non coincidono.");
+    setBusy(true);
+    try {
+      const res = await onSubmit(email.trim().toLowerCase(), password);
+      if (!res.ok) setError(res.error);
+    } catch (e) {
+      setError("Errore imprevisto: " + (e.message || String(e)));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="border border-gray-200 rounded-xl p-4 text-left">
+      <div className="text-sm font-bold text-gray-900 mb-1">Attiva il tuo account di addetta</div>
+      <p className="text-xs text-gray-600 mb-3">Usa la stessa email che hai dato alla lavanderia e scegli una password.</p>
+      {error && <div className="text-xs text-rose-600 mb-2">{error}</div>}
+      <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-2" />
+      <input type="password" placeholder="Password (almeno 8 caratteri)" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-2" />
+      <input type="password" placeholder="Ripeti la password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-3" />
+      <div className="flex gap-2">
+        <button onClick={onCancel} className="flex-1 border border-gray-300 rounded-lg py-2 text-sm font-semibold">Annulla</button>
+        <button onClick={submit} disabled={busy} className="flex-1 bg-gray-900 disabled:bg-gray-300 text-white rounded-lg py-2 text-sm font-bold">{busy ? "Attendi…" : "Attiva account"}</button>
+      </div>
+    </div>
+  );
+}
+
 function AdminSignupForm({ onSubmit, onCancel }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -5313,9 +5362,10 @@ function ForgotPasswordFlow({ onRequestOtp, onReset, onCancel }) {
   );
 }
 
-function AuthScreen({ onLogin, onRegister, onAdminSignup, onRequestPasswordReset, onResetPassword }) {
+function AuthScreen({ onLogin, onRegister, onAdminSignup, onCleanerSignup, onRequestPasswordReset, onResetPassword }) {
   const [mode, setMode] = useState("login");
   const [showAdminForm, setShowAdminForm] = useState(false);
+  const [showCleanerForm, setShowCleanerForm] = useState(false);
   const [showForgot, setShowForgot] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -5591,6 +5641,17 @@ function AuthScreen({ onLogin, onRegister, onAdminSignup, onRequestPasswordReset
       )}
 
       <div className="mt-8 pt-5 border-t border-gray-100">
+        {onCleanerSignup && (
+          <div className="mb-4">
+            {!showCleanerForm ? (
+              <button onClick={() => setShowCleanerForm(true)} className="text-xs font-semibold text-gray-600 underline">
+                Sei un'addetta alle pulizie? Attiva il tuo account
+              </button>
+            ) : (
+              <CleanerSignupForm onSubmit={onCleanerSignup} onCancel={() => setShowCleanerForm(false)} />
+            )}
+          </div>
+        )}
         {!showAdminForm ? (
           <button
             onClick={() => setShowAdminForm(true)}
@@ -6640,6 +6701,14 @@ function MainApp() {
     };
   }, [authUser]);
   const [data, setData] = useState(null);
+  // Dati di pulizie e guida: caricati all'accesso e aggiornati ogni minuto (notifiche, nuovi turni)
+  const pz = usePulizie();
+  useEffect(() => {
+    if (!authUser) return undefined;
+    loadFromDb();
+    const t = setInterval(refreshIfIdle, 60000);
+    return () => clearInterval(t);
+  }, [authUser]);
 
   const refresh = useCallback(async () => {
     const fresh = await api.fetchAll();
@@ -6863,12 +6932,29 @@ function MainApp() {
         return { ok: false, error: "Errore: " + (e.message || String(e)) };
       }
     },
+    cleanerSignup: async (email, password) => {
+      // 1) crea l'account (se esiste già, prova ad accedere) 2) collega l'account alla scheda addetta
+      const up = await api.signUpAdmin(email, password);
+      if (!up.ok && !/esiste già/i.test(up.error || "")) return up;
+      const inRes = await api.signIn(email, password);
+      if (!inRes.ok) return inRes;
+      const claim = await claimCleaner();
+      if (!claim.ok) {
+        await api.signOut();
+        return { ok: false, error: claim.error || "Account non abilitato come addetta." };
+      }
+      const user = await api.getSession();
+      setAuthUser(user);
+      await loadFromDb();
+      return { ok: true };
+    },
     requestPasswordReset: async (email) => api.requestPasswordResetOtp(email),
     resetPassword: async (email, otp, newPassword) =>
       api.resetPasswordWithOtp(email, otp, newPassword),
     logout: async () => {
       await api.signOut();
       resetSession();
+      resetStore();
       setAuthUser(null);
       setData(null);
     },
@@ -6890,6 +6976,7 @@ function MainApp() {
             onLogin={actions.loginClient}
             onRegister={actions.registerClient}
             onAdminSignup={actions.adminSignup}
+            onCleanerSignup={actions.cleanerSignup}
             onRequestPasswordReset={actions.requestPasswordReset}
             onResetPassword={actions.resetPassword}
           />
@@ -6898,7 +6985,7 @@ function MainApp() {
     );
   }
 
-  if (rfidRole === undefined) {
+  if (rfidRole === undefined || !pz.loaded) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <Loader2 className="animate-spin text-gray-400" size={28} />
@@ -6966,14 +7053,27 @@ function MainApp() {
 export default function App() {
   const params = new URLSearchParams(window.location.search);
   const guida = params.get("guida");
-  if (guida) {
-    return (
-      <div className="min-h-screen bg-gray-100 flex justify-center sm:py-6 sm:px-3">
-        <div className="w-full max-w-md bg-white sm:rounded-[2rem] sm:shadow-sm sm:border border-gray-100 flex flex-col h-screen sm:h-[820px] overflow-hidden">
-          <GuidaOspiteView apartmentId={guida} initialPage={params.get("pagina") || undefined} />
-        </div>
-      </div>
-    );
-  }
+  if (guida) return <GuestGuide apartmentId={guida} page={params.get("pagina") || undefined} />;
   return <MainApp />;
+}
+
+function GuestGuide({ apartmentId, page }) {
+  const pz = usePulizie();
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    loadGuest(apartmentId).then((r) => !r.ok && setErr(r.error || "Guida non disponibile"));
+  }, [apartmentId]);
+  return (
+    <div className="min-h-screen bg-gray-100 flex justify-center sm:py-6 sm:px-3">
+      <div className="w-full max-w-md bg-white sm:rounded-[2rem] sm:shadow-sm sm:border border-gray-100 flex flex-col h-[100dvh] sm:h-[820px] overflow-hidden">
+        {err ? (
+          <div className="flex-1 flex items-center justify-center p-8 text-center text-gray-600">{err}</div>
+        ) : !pz.guest ? (
+          <div className="flex-1 flex items-center justify-center"><Loader2 className="animate-spin text-gray-400" size={28} /></div>
+        ) : (
+          <GuidaOspiteView apartmentId={apartmentId} initialPage={page} />
+        )}
+      </div>
+    </div>
+  );
 }

@@ -1,6 +1,7 @@
 // Fatture create dall'app.
-// ANTEPRIMA: dati in memoria. Nella versione vera verranno salvati su Neon.
+// Salvate su Neon nelle tabelle pz_company e pz_invoices (solo la lavanderia può leggerle e crearle).
 import { useSyncExternalStore } from "react";
+import { neon } from "../neonClient";
 
 let state = {
   // Dati della tua azienda (cedente/prestatore), da completare una volta
@@ -17,6 +18,9 @@ let state = {
   },
   nextNumber: 1,
   invoices: [],
+  loaded: false,
+  demo: false,
+  error: "",
 };
 
 const listeners = new Set();
@@ -25,8 +29,52 @@ function update(fn) { state = fn(state); emit(); }
 export function useFatture() {
   return useSyncExternalStore((l) => (listeners.add(l), () => listeners.delete(l)), () => state);
 }
-export function setNextNumber(n) { update((s) => ({ ...s, nextNumber: Math.max(1, Number(n) || 1) })); }
-export function setCompany(fields) { update((s) => ({ ...s, company: { ...s.company, ...fields } })); }
+export function useDemoInvoices() { state = { ...state, demo: true, loaded: true }; emit(); }
+
+const fromRow = (r) => ({
+  id: r.id, numero: r.numero, data: r.data, clientId: r.client_id, buyer: r.buyer, seller: r.seller, lines: r.lines,
+  imponibile: Number(r.imponibile), iva: Number(r.iva), totale: Number(r.totale), orderIds: r.order_ids || [], cleaningIds: r.cleaning_ids || [],
+});
+export async function loadInvoices() {
+  if (state.demo) return;
+  const [c, inv] = await Promise.all([
+    neon.from("pz_company").select("*").eq("id", 1),
+    neon.from("pz_invoices").select("*").order("created_at", { ascending: false }),
+  ]);
+  if (c.error || inv.error) {
+    state = { ...state, loaded: true, error: (c.error || inv.error).message };
+    emit();
+    return;
+  }
+  const row = (c.data || [])[0] || {};
+  const year = new Date().getFullYear();
+  state = {
+    ...state,
+    loaded: true,
+    error: "",
+    company: { ...state.company, ...(row.data || {}) },
+    nextNumber: row.year === year ? row.next_number || 1 : 1,
+    invoices: (inv.data || []).map(fromRow),
+  };
+  emit();
+}
+let saveTimer = null;
+function saveCompany() {
+  if (state.demo) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    const { error } = await neon.from("pz_company").update({ data: state.company }).eq("id", 1);
+    if (error) { state = { ...state, error: "Dati aziendali non salvati: " + error.message }; emit(); }
+  }, 600);
+}
+export function setNextNumber(n) {
+  const v = Math.max(1, Number(n) || 1);
+  update((s) => ({ ...s, nextNumber: v }));
+  if (!state.demo) neon.from("pz_company").update({ next_number: v, year: new Date().getFullYear() }).eq("id", 1).then(({ error }) => {
+    if (error) { state = { ...state, error: "Numero fattura non salvato: " + error.message }; emit(); }
+  });
+}
+export function setCompany(fields) { update((s) => ({ ...s, company: { ...s.company, ...fields } })); saveCompany(); }
 export function invoicedOrderIds(s) { return new Set(s.invoices.flatMap((i) => i.orderIds)); }
 export function invoicedCleaningIds(s) { return new Set(s.invoices.flatMap((i) => i.cleaningIds)); }
 
@@ -68,18 +116,30 @@ export function totals(lines) {
   return { imponibile, iva, totale: r2(imponibile + iva) };
 }
 
-export function createInvoice({ client, buyer, lines, orderIds, cleaningIds }) {
-  let created;
-  update((s) => {
-    const year = new Date().getFullYear();
-    const numero = `${s.nextNumber}/${year}`;
-    created = {
-      id: `inv-${Date.now()}`, numero, data: new Date().toISOString().slice(0, 10), clientId: client.id,
-      buyer, seller: { ...s.company }, lines, ...totals(lines), orderIds, cleaningIds,
-    };
-    return { ...s, nextNumber: s.nextNumber + 1, invoices: [...s.invoices, created] };
-  });
-  return created;
+export async function createInvoice({ client, buyer, lines, orderIds, cleaningIds }) {
+  const year = new Date().getFullYear();
+  let progressivo = state.nextNumber;
+  if (!state.demo) {
+    // Il numero lo assegna il database: due fatture non possono avere lo stesso numero
+    const { data, error } = await neon.rpc("pz_next_invoice_number");
+    if (error) return { ok: false, error: "Numero fattura non assegnato: " + error.message };
+    progressivo = data.numero;
+  }
+  const inv = {
+    id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `inv-${Date.now()}`,
+    numero: `${progressivo}/${year}`, data: new Date().toISOString().slice(0, 10), clientId: client.id,
+    buyer, seller: { ...state.company }, lines, ...totals(lines), orderIds, cleaningIds,
+  };
+  if (!state.demo) {
+    const { error } = await neon.from("pz_invoices").insert([{
+      id: inv.id, numero: inv.numero, anno: year, progressivo, data: inv.data, client_id: String(client.id),
+      buyer: inv.buyer, seller: inv.seller, lines: inv.lines, imponibile: inv.imponibile, iva: inv.iva, totale: inv.totale,
+      order_ids: inv.orderIds, cleaning_ids: inv.cleaningIds,
+    }]);
+    if (error) return { ok: false, error: "Fattura non salvata: " + error.message };
+  }
+  update((s) => ({ ...s, nextNumber: progressivo + 1, invoices: [inv, ...s.invoices] }));
+  return { ok: true, invoice: inv };
 }
 
 // ---------- FatturaPA (XML per lo SdI) ----------

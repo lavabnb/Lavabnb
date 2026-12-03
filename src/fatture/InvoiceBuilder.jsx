@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, Check, FileText, Download, Copy, Pencil, X, Shirt, Sparkles } from "lucide-react";
 import * as F from "./fattureStore";
 import { usePulizie } from "../pulizie/pulizieStore";
@@ -49,6 +49,8 @@ function parseAddress(a = "") {
 export default function InvoiceBuilder({ client, orders, onBack }) {
   const ps = usePulizie();
   const fs = F.useFatture();
+  useEffect(() => { F.loadInvoices(); }, []);
+  const [creating, setCreating] = useState(false);
   const today = new Date().toISOString().slice(0, 10);
   const [period, setPeriod] = useState("tutto");
   const [linenMode, setLinenMode] = useState("ordine");
@@ -306,14 +308,21 @@ export default function InvoiceBuilder({ client, orders, onBack }) {
         <div className="flex justify-between font-bold text-gray-900 text-base mt-1"><span>Totale</span><span>{euro(tot.totale)}</span></div>
       </div>
       {err && <p className="text-sm text-rose-600 mb-2">{err}</p>}
+      {fs.error && <p className="text-sm text-rose-600 mb-2">{fs.error}</p>}
       <button
-        onClick={() => {
+        disabled={creating || !fs.loaded}
+        onClick={async () => {
           if (!lines.length) return setErr("Seleziona almeno un ordine o una pulizia.");
-          setInvoice(F.createInvoice({ client, buyer, lines, orderIds: selOrders.map((o) => o.id), cleaningIds: selCleanings.map((c) => c.id) }));
+          setErr("");
+          setCreating(true);
+          const r = await F.createInvoice({ client, buyer, lines, orderIds: selOrders.map((o) => o.id), cleaningIds: selCleanings.map((c) => c.id) });
+          setCreating(false);
+          if (!r.ok) return setErr(r.error);
+          setInvoice(r.invoice);
         }}
-        className="w-full bg-gray-900 text-white rounded-xl py-3.5 font-bold"
+        className="w-full bg-gray-900 disabled:bg-gray-300 text-white rounded-xl py-3.5 font-bold"
       >
-        Crea fattura N. {fs.nextNumber}/{new Date().getFullYear()}
+        {creating ? "Creo la fattura…" : `Crea fattura N. ${fs.nextNumber}/${new Date().getFullYear()}`}
       </button>
     </div>
   );

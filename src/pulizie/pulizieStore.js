@@ -2,6 +2,7 @@
 // ANTEPRIMA: i dati vivono in memoria (dati di prova). Dopo l'approvazione
 // queste funzioni verranno collegate a Neon con le stesse firme.
 import { useSyncExternalStore } from "react";
+import * as db from "./pulizieDb";
 
 function iso(offsetDays) {
   const d = new Date();
@@ -9,8 +10,8 @@ function iso(offsetDays) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-let uid = 100;
-const nextId = (p) => `${p}-${++uid}`;
+// Identificativi unici (gli stessi vengono salvati nel database)
+const nextId = () => (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `id-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 function withNotify(s, to, kind, text) {
   return { ...s, notifications: [{ id: nextId("n"), to, kind, text, date: new Date().toISOString(), read: false }, ...s.notifications] };
@@ -61,7 +62,7 @@ function demoState() {
     { id: "bp-1", cleanerId: "cl-1", month: (() => { const d = new Date(); d.setMonth(d.getMonth() - 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; })(), fileName: "busta-paga-esempio.pdf", url: null },
   ],
   // Premi già pagati alle addette (id valutazione → true)
-  paidBonuses: { "rv-1": true },
+
   // Notifiche in app: to = "admin" | "cleaner:<id>" | "client:<id>"
   notifications: [
     { id: "n-1", to: "cleaner:cl-1", kind: "turno", text: "Nuova pulizia assegnata: App. Mestre", date: new Date(Date.now() - 36e5 * 3).toISOString(), read: false },
@@ -70,7 +71,7 @@ function demoState() {
   ],
   // Valutazioni periodiche dell'host sull'addetta (una ogni "reviewEvery" pulizie)
   reviews: [
-    { id: "rv-1", clientId: 1, cleanerId: "cl-1", date: iso(-62), rating: 5, guests: "Molto soddisfatti", note: "Sempre precisa e puntuale", covered: 0, bonus: 5 },
+    { id: "rv-1", clientId: 1, cleanerId: "cl-1", date: iso(-62), rating: 5, guests: "Molto soddisfatti", note: "Sempre precisa e puntuale", covered: 0, bonus: 5, bonusPaid: true },
     { id: "rv-2", clientId: 1, cleanerId: "cl-1", date: iso(-31), rating: 4, guests: "Soddisfatti", note: "Un ospite ha trovato capelli in doccia", covered: 0 },
     { id: "rv-3", clientId: 1, cleanerId: "cl-2", date: iso(-20), rating: 5, guests: "Molto soddisfatti", note: "", covered: 0, bonus: 5 },
   ],
@@ -168,13 +169,13 @@ function demoState() {
 // Stato iniziale vuoto: nell'app vera i dati arrivano dal database
 function emptyState() {
   return {
+    loaded: false, setupNeeded: false, loadError: "", saveError: "", guest: null, me: { role: null },
     services: {},
     settings: { reviewEvery: 10, bonusPerFive: 5, autoAssign: true, videoMaxPerClient: 2, videoMaxMb: 50 },
     ratingSnoozed: {},
     reviews: [],
     hourAdjustments: [],
     payslips: [],
-    paidBonuses: {},
     notifications: [],
     cleaners: [],
     apartments: [],
@@ -194,13 +195,134 @@ function emptyState() {
 let state = emptyState();
 // Solo per l'anteprima: carica appartamenti, addette e pulizie di prova
 export function loadDemoData() {
-  state = demoState();
+  state = { ...emptyState(), ...demoState(), loaded: true, demo: true };
   emit();
+}
+
+// ---------- Collegamento al database ----------
+// Ogni modifica viene confrontata con lo stato precedente: le righe nuove o cambiate
+// vengono salvate su Neon, quelle tolte vengono cancellate.
+let persistOn = false;
+const timers = {};
+function later(key, fn, ms = 0) {
+  clearTimeout(timers[key]);
+  timers[key] = setTimeout(async () => {
+    delete timers[key];
+    try {
+      const err = await fn();
+      if (err) reportSaveError(err);
+    } catch (e) {
+      reportSaveError(e);
+    }
+  }, ms);
+}
+function reportSaveError(err) {
+  console.error("Salvataggio pulizie non riuscito:", err);
+  state = { ...state, saveError: "Una modifica non è stata salvata. Controlla la connessione e riprova." };
+  emit();
+}
+export function clearSaveError() { state = { ...state, saveError: "" }; emit(); }
+const DEBOUNCE = { apartments: 700, cleaners: 500 };
+const pendingInsert = new Set();
+function syncDiff(old, neu) {
+  Object.keys(db.TABLES).forEach((c) => {
+    if (old[c] === neu[c]) return;
+    const before = new Map((old[c] || []).map((x) => [x.id, x]));
+    const nowIds = new Set();
+    (neu[c] || []).forEach((x) => {
+      nowIds.add(x.id);
+      if (before.get(x.id) !== x) {
+        const key = `${c}:${x.id}`;
+        if (!before.has(x.id)) pendingInsert.add(key);
+        later(key, async () => {
+          const cur = (state[c] || []).find((y) => y.id === x.id);
+          if (!cur) { pendingInsert.delete(key); return null; }
+          if (pendingInsert.has(key)) {
+            pendingInsert.delete(key);
+            return db.insertRow(c, cur);
+          }
+          return db.updateRow(c, cur);
+        }, DEBOUNCE[c] || 0);
+      }
+    });
+    const removed = [...before.keys()].filter((id) => !nowIds.has(id));
+    if (removed.length) later(`${c}:del:${removed.join(",")}`, () => db.deleteRows(c, removed));
+  });
+  if (old.services !== neu.services) {
+    Object.keys(neu.services).forEach((k) => {
+      if (old.services[k] !== neu.services[k]) later(`svc:${k}`, () => db.saveService(k, state.services[k]));
+    });
+  }
+  if (old.settings !== neu.settings) later("settings", () => db.saveSettings(state.settings), 400);
+  if (old.guides !== neu.guides) {
+    Object.keys(neu.guides).forEach((k) => {
+      if (old.guides[k] !== neu.guides[k]) later(`guide:${k}`, () => db.saveGuide(k, state.guides[k]), 800);
+    });
+  }
+}
+export async function loadFromDb() {
+  if (state.demo) return { ok: true };
+  persistOn = false;
+  const res = await db.loadAll();
+  if (!res.ok) {
+    state = { ...emptyState(), loaded: true, setupNeeded: !!res.setupNeeded, loadError: res.error || "" };
+    emit();
+    return res;
+  }
+  state = { ...emptyState(), ...res.data, settings: { ...emptyState().settings, ...res.data.settings }, me: res.who, loaded: true };
+  emit();
+  persistOn = true;
+  return res;
+}
+// Ricarica dal database solo se non ci sono salvataggi in corso
+export function refreshIfIdle() {
+  if (!persistOn || Object.keys(timers).length) return;
+  loadFromDb();
+}
+export function resetStore() {
+  persistOn = false;
+  state = emptyState();
+  emit();
+}
+
+// ---------- Guida pubblica per gli ospiti (senza accesso) ----------
+export async function loadGuest(apartmentId) {
+  const res = await db.callApi(`/api/guida?apt=${encodeURIComponent(apartmentId)}`);
+  if (!res.ok) {
+    state = { ...emptyState(), loaded: true, loadError: res.error };
+    emit();
+    return res;
+  }
+  const g = res.guide || {};
+  state = {
+    ...emptyState(),
+    loaded: true,
+    guest: { apartmentId, pinOk: false },
+    apartments: [res.apartment],
+    cleaners: res.cleaner ? [res.cleaner] : [],
+    cleanings: res.cleaner ? [{ id: "ultima", apartmentId, cleanerId: res.cleaner.id, status: "fatta", date: res.lastCleaningDate || iso(0) }] : [],
+    guides: { [apartmentId]: g },
+  };
+  emit();
+  return res;
+}
+// Sezioni protette: il testo arriva dal server solo con il PIN giusto
+export async function unlockGuest(apartmentId, pin) {
+  const res = await db.callApi(`/api/guida?apt=${encodeURIComponent(apartmentId)}&pin=${encodeURIComponent(pin)}`);
+  if (!res.ok || !res.pinOk) return false;
+  state = { ...state, guest: { ...state.guest, pinOk: true }, guides: { ...state.guides, [apartmentId]: res.guide } };
+  emit();
+  return true;
 }
 
 const listeners = new Set();
 function emit() { listeners.forEach((l) => l()); }
-function update(fn) { state = fn(state); emit(); }
+function update(fn) {
+  const old = state;
+  state = fn(state);
+  emit();
+  if (persistOn && !state.guest) syncDiff(old, state);
+}
 export function usePulizie() {
   return useSyncExternalStore((l) => (listeners.add(l), () => listeners.delete(l)), () => state);
 }
@@ -211,14 +333,14 @@ export function setService(clientId, key, value) {
   update((s) => ({ ...s, services: { ...s.services, [clientId]: { ...(s.services[clientId] || {}), [key]: value } } }));
 }
 export function setSetting(key, value) { update((s) => ({ ...s, settings: { ...s.settings, [key]: value } })); }
-export function payBonus(reviewId) { update((s) => ({ ...s, paidBonuses: { ...s.paidBonuses, [reviewId]: true } })); }
+export function payBonus(reviewId) { update((s) => ({ ...s, reviews: s.reviews.map((r) => (r.id === reviewId ? { ...r, bonusPaid: true } : r)) })); }
 export function bonusesOf(s, cleanerId) {
   return s.reviews
     .filter((r) => r.rating === 5 && (!cleanerId || r.cleanerId === cleanerId))
-    .map((r) => ({ review: r, amount: r.bonus ?? s.settings.bonusPerFive, paid: !!s.paidBonuses[r.id] }));
+    .map((r) => ({ review: r, amount: r.bonus ?? s.settings.bonusPerFive, paid: !!r.bonusPaid }));
 }
 export function addCleaner({ name, email, phone }) {
-  update((s) => ({ ...s, cleaners: [...s.cleaners, { id: nextId("cl"), name, email, phone, tipLinks: [] }] }));
+  update((s) => ({ ...s, cleaners: [...s.cleaners, { id: nextId(), name: name.trim(), email: (email || "").trim().toLowerCase(), phone: (phone || "").trim(), tipLinks: [] }] }));
 }
 export function assignCleaner(cleaningId, cleanerId) {
   update((s) => {
@@ -244,6 +366,16 @@ export function addHelper(cleaningId, cleanerId, reason) {
     return withNotify(n, `cleaner:${cleanerId}`, "turno", `Ti è stato chiesto aiuto${main ? ` da affiancare a ${main.name.split(" ")[0]}` : ""}: ${apt.name}, ${c0.date.split("-").reverse().slice(0, 2).join("/")} (${reason})`);
   });
 }
+export function cancelCleaning(cleaningId) {
+  update((s) => {
+    const c0 = s.cleanings.find((c) => c.id === cleaningId);
+    const apt = s.apartments.find((a) => a.id === c0.apartmentId);
+    let n = { ...s, cleanings: s.cleanings.map((c) => (c.id === cleaningId ? { ...c, status: "annullata" } : c)) };
+    const who = [c0.cleanerId, ...(c0.helpers || []).map((h) => h.cleanerId)].filter(Boolean);
+    who.forEach((id) => { n = withNotify(n, `cleaner:${id}`, "turno", `Pulizia annullata: ${apt?.name || ""}, ${c0.date.split("-").reverse().slice(0, 2).join("/")}`); });
+    return n;
+  });
+}
 export function removeHelper(cleaningId, cleanerId) {
   update((s) => ({ ...s, cleanings: s.cleanings.map((c) => (c.id === cleaningId ? { ...c, helpers: (c.helpers || []).filter((h) => h.cleanerId !== cleanerId) } : c)) }));
 }
@@ -257,18 +389,38 @@ export function unread(s, to, kinds) {
   return s.notifications.filter((n) => n.to === to && !n.read && (!kinds || kinds.includes(n.kind)));
 }
 export function tipLinkOpened(cleanerId, label, where) {
+  if (state.guest) {
+    db.callApi("/api/guida", { action: "mancia", apt: state.guest.apartmentId, cleanerId, label });
+    return;
+  }
   update((s) => withNotify(s, `cleaner:${cleanerId}`, "mancia", `${where} ha aperto il tuo link ${label} per lasciarti una mancia`));
 }
 // Simula la lettura dei calendari iCal: aggiunge le pulizie dei check-out futuri
-export function syncIcal(apartmentId) {
-  update((s) => {
-    const apt = s.apartments.find((a) => a.id === apartmentId);
-    const existing = s.cleanings.filter((c) => c.apartmentId === apartmentId).map((c) => c.date);
-    const day = [6, 9, 13].map(iso).find((d) => !existing.includes(d));
-    const src = apt && activeLinks(apt)[0];
-    if (!apt || !day || !src) return s;
-    return createCleaning(s, apt, day, apt.cleaningFrom, src.platform.replace("Channel manager (", "").replace(")", ""));
-  });
+export async function syncIcal(apartmentId) {
+  if (state.demo) {
+    update((s) => {
+      const apt = s.apartments.find((a) => a.id === apartmentId);
+      const existing = s.cleanings.filter((c) => c.apartmentId === apartmentId).map((c) => c.date);
+      const day = [6, 9, 13].map(iso).find((d) => !existing.includes(d));
+      const src = apt && activeLinks(apt)[0];
+      if (!apt || !day || !src) return s;
+      return createCleaning(s, apt, day, apt.cleaningFrom, src.platform.replace("Channel manager (", "").replace(")", ""));
+    });
+    return { ok: true };
+  }
+  // Prima salva i link appena inseriti, poi chiede al server di leggere i calendari
+  const apt = state.apartments.find((a) => a.id === apartmentId);
+  if (apt) {
+    clearTimeout(timers[`apartments:${apt.id}`]);
+    delete timers[`apartments:${apt.id}`];
+    const key = `apartments:${apt.id}`;
+    const err = pendingInsert.has(key) ? await db.insertRow("apartments", apt) : await db.updateRow("apartments", apt);
+    pendingInsert.delete(key);
+    if (err) return { ok: false, error: err.message };
+  }
+  const res = await db.callApi("/api/ical-sync", { apartmentId });
+  if (res.ok) await loadFromDb();
+  return res;
 }
 
 // ---------- Host ----------
@@ -312,7 +464,7 @@ export function addApartment(clientId, name) {
   const id = nextId("apt");
   update((s) => ({
     ...s,
-    apartments: [...s.apartments, { id, clientId, name, address: "", icalLinks: [], checkoutTime: "10:00", cleaningFrom: "10:00", cleaningTo: "13:00", kit: "", autoOrder: true, preferredCleanerId: null, price: 40 }],
+    apartments: [...s.apartments, { id, clientId, name, address: "", icalLinks: [], checkoutTime: "10:00", cleaningFrom: "10:00", cleaningTo: "13:00", kit: "", autoOrder: true, preferredCleanerId: null, price: 0 }],
   }));
   return id;
 }
@@ -369,14 +521,33 @@ export function addHourAdjustment(cleanerId, date, minutes, note) {
 export function removeHourAdjustment(id) {
   update((s) => ({ ...s, hourAdjustments: s.hourAdjustments.filter((h) => h.id !== id) }));
 }
-export function addPayslip(cleanerId, month, file) {
+export async function addPayslip(cleanerId, month, file) {
+  if (file.size > 3 * 1024 * 1024) return { ok: false, error: "Il file supera i 3 MB: carica un PDF più leggero." };
+  const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
+  const base64 = String(dataUrl).split(",")[1] || "";
+  const row = { id: nextId(), cleanerId, month, fileName: file.name, mime: file.type || "application/pdf" };
+  if (!state.demo) {
+    const err = await db.insertPayslip({ ...row, fileData: base64 });
+    if (err) return { ok: false, error: "Caricamento non riuscito: " + (err.message || "") };
+  }
   update((s) => {
     const others = s.payslips.filter((p) => !(p.cleanerId === cleanerId && p.month === month));
-    const n = { ...s, payslips: [...others, { id: nextId("bp"), cleanerId, month, fileName: file.name, url: URL.createObjectURL(file) }] };
+    const n = { ...s, payslips: [...others, { ...row, url: state.demo ? URL.createObjectURL(file) : null }] };
     const [y, m] = month.split("-");
     const mesi = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
     return withNotify(n, `cleaner:${cleanerId}`, "paga", `È disponibile la tua busta paga di ${mesi[Number(m) - 1]} ${y}`);
   });
+  return { ok: true };
+}
+// Apre la busta paga (scaricata dal database solo quando serve)
+export async function openPayslip(p) {
+  const win = window.open("", "_blank");
+  if (p.url) { if (win) win.location = p.url; return; }
+  const res = await db.payslipFile(p.id);
+  if (!res.ok) { if (win) win.close(); reportSaveError(res.error); return; }
+  const bytes = Uint8Array.from(atob(res.data), (c) => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], { type: res.mime }));
+  if (win) win.location = url; else window.location.href = url;
 }
 // Foto caricate dall'addetta durante il turno (nell'app vera: salvate nello spazio file del database)
 export function setTipLinks(cleanerId, tipLinks) {
@@ -385,6 +556,10 @@ export function setTipLinks(cleanerId, tipLinks) {
 
 // ---------- Ospite ----------
 export function addRequest(apartmentId, type, text) {
+  if (state.guest) {
+    db.callApi("/api/guida", { action: "richiesta", apt: apartmentId, type, text });
+    return;
+  }
   update((s) => ({ ...s, requests: [{ id: nextId("r"), apartmentId, type, text, createdAt: new Date().toISOString(), status: "nuova" }, ...s.requests] }));
 }
 
@@ -407,8 +582,10 @@ export function videosUsed(s, clientId, excludeSectionId) {
   return apts.reduce((t, id) => t + ((s.guides[id]?.sections) || []).filter((x) => x.videoFile && x.id !== excludeSectionId).length, 0);
 }
 
-// Account addetta: collega l'utente che ha fatto l'accesso alla sua scheda addetta
+// Account addetta: nell'app vera lo dice il database (pz_whoami); nell'anteprima si usa l'email
 export function cleanerForUser(user) {
   if (!user) return null;
+  if (!state.demo) return state.me && state.me.role === "addetta" ? state.cleaners.find((c) => c.id === state.me.cleanerId) || { id: state.me.cleanerId } : null;
   return state.cleaners.find((c) => c.userId === user.id || (user.email && c.email === user.email)) || null;
 }
+export const claimCleaner = () => db.claimCleaner();

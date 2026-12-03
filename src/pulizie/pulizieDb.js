@@ -1,0 +1,165 @@
+// Collegamento a Neon per Pulizie e Guida ospiti.
+// Le tabelle sono create da sql/pulizie-guida-fatture.sql (prefisso pz_).
+import { neon } from "../neonClient";
+
+const num = (v) => (v != null && v !== "" && !isNaN(Number(v)) ? Number(v) : v);
+const time5 = (t) => (t ? String(t).slice(0, 5) : t);
+
+// ---------- Da database a app ----------
+const fromDb = {
+  cleaners: (r) => ({ id: r.id, userId: r.user_id, name: r.name, email: r.email, phone: r.phone || "", tipLinks: r.tip_links || [] }),
+  apartments: (r) => ({
+    id: r.id, clientId: num(r.client_id), name: r.name, address: r.address, icalLinks: r.ical_links || [],
+    checkoutTime: time5(r.checkout_time), cleaningFrom: time5(r.cleaning_from), cleaningTo: time5(r.cleaning_to),
+    kit: r.kit, autoOrder: r.auto_order, preferredCleanerId: r.preferred_cleaner_id, price: Number(r.price),
+  }),
+  cleanings: (r) => ({
+    id: r.id, apartmentId: r.apartment_id, date: r.date, time: time5(r.time), source: r.source, note: r.note || "",
+    cleanerId: r.cleaner_id, assignedBy: r.assigned_by, helpers: r.helpers || [], status: r.status,
+    checklist: r.checklist || {}, startedAt: r.started_at, endedAt: r.ended_at, durationMin: r.duration_min,
+  }),
+  reviews: (r) => ({
+    id: r.id, clientId: num(r.client_id), clientName: r.client_name, cleanerId: r.cleaner_id, date: r.date, rating: r.rating,
+    guests: r.guests, note: r.note, covered: r.covered, bonus: Number(r.bonus), bonusPaid: r.bonus_paid,
+  }),
+  hourAdjustments: (r) => ({ id: r.id, cleanerId: r.cleaner_id, date: r.date, minutes: r.minutes, note: r.note }),
+  payslips: (r) => ({ id: r.id, cleanerId: r.cleaner_id, month: r.month, fileName: r.file_name, mime: r.mime }),
+  notifications: (r) => ({ id: r.id, to: r.recipient, kind: r.kind, text: r.text, read: r.read, date: r.created_at }),
+  requests: (r) => ({ id: r.id, apartmentId: r.apartment_id, type: r.type, text: r.text, status: r.status, createdAt: r.created_at }),
+};
+
+// ---------- Da app a database ----------
+const toDb = {
+  cleaners: (c) => ({ id: c.id, name: c.name, email: (c.email || "").trim().toLowerCase(), phone: c.phone || "", tip_links: c.tipLinks || [] }),
+  apartments: (a) => ({
+    id: a.id, client_id: String(a.clientId), name: a.name, address: a.address, ical_links: a.icalLinks,
+    checkout_time: a.checkoutTime, cleaning_from: a.cleaningFrom, cleaning_to: a.cleaningTo, kit: a.kit,
+    auto_order: a.autoOrder, preferred_cleaner_id: a.preferredCleanerId || null, price: a.price || 0,
+  }),
+  cleanings: (c) => ({
+    id: c.id, apartment_id: c.apartmentId, date: c.date, time: c.time, source: c.source || "", note: c.note || "",
+    cleaner_id: c.cleanerId || null, assigned_by: c.assignedBy || null, helpers: c.helpers || [], status: c.status,
+    checklist: c.checklist || {}, started_at: c.startedAt || null, ended_at: c.endedAt || null, duration_min: c.durationMin ?? null,
+  }),
+  reviews: (r) => ({
+    id: r.id, client_id: String(r.clientId), client_name: r.clientName || "", cleaner_id: r.cleanerId, date: r.date, rating: r.rating,
+    guests: r.guests || "", note: r.note || "", covered: r.covered || 0, bonus: r.bonus || 0, bonus_paid: !!r.bonusPaid,
+  }),
+  hourAdjustments: (h) => ({ id: h.id, cleaner_id: h.cleanerId, date: h.date, minutes: h.minutes, note: h.note || "" }),
+  notifications: (n) => ({ id: n.id, recipient: n.to, kind: n.kind, text: n.text, read: !!n.read }),
+  requests: (r) => ({ id: r.id, apartment_id: r.apartmentId, type: r.type, text: r.text, status: r.status }),
+};
+export const TABLES = {
+  cleaners: "pz_cleaners", apartments: "pz_apartments", cleanings: "pz_cleanings", reviews: "pz_reviews",
+  hourAdjustments: "pz_hour_adjustments", notifications: "pz_notifications", requests: "pz_requests",
+};
+
+// ---------- Lettura di tutto quello che l'utente può vedere ----------
+export async function loadAll() {
+  const sel = (t, cols = "*") => neon.from(t).select(cols);
+  const [who, settings, services, cleaners, apartments, cleanings, reviews, hours, payslips, notifs, guides, requests] = await Promise.all([
+    neon.rpc("pz_whoami"),
+    sel("pz_settings"),
+    sel("pz_services"),
+    sel("pz_cleaners"),
+    sel("pz_apartments"),
+    sel("pz_cleanings"),
+    sel("pz_reviews"),
+    sel("pz_hour_adjustments"),
+    sel("pz_payslips", "id, cleaner_id, month, file_name, mime"),
+    neon.from("pz_notifications").select("*").order("created_at", { ascending: false }).limit(300),
+    sel("pz_guides"),
+    neon.from("pz_requests").select("*").order("created_at", { ascending: false }),
+  ]);
+  const firstError = [who, settings, services, cleaners, apartments, cleanings].find((r) => r.error);
+  if (firstError) {
+    const msg = firstError.error.message || "";
+    const missing = /does not exist|not found|schema cache/i.test(msg);
+    return { ok: false, setupNeeded: missing, error: msg };
+  }
+  const svc = {};
+  (services.data || []).forEach((r) => { svc[r.client_id] = { pulizie: r.pulizie, guida: r.guida }; });
+  const gd = {};
+  (guides.data || []).forEach((r) => { gd[r.apartment_id] = r.data || {}; });
+  return {
+    ok: true,
+    who: who.data || { role: null },
+    data: {
+      settings: (settings.data && settings.data[0] && settings.data[0].data) || {},
+      services: svc,
+      cleaners: (cleaners.data || []).map(fromDb.cleaners),
+      apartments: (apartments.data || []).map(fromDb.apartments),
+      cleanings: (cleanings.data || []).map(fromDb.cleanings),
+      reviews: (reviews.data || []).map(fromDb.reviews),
+      hourAdjustments: (hours.data || []).map(fromDb.hourAdjustments),
+      payslips: (payslips.data || []).map(fromDb.payslips),
+      notifications: (notifs.data || []).map(fromDb.notifications),
+      guides: gd,
+      requests: (requests.data || []).map(fromDb.requests),
+    },
+  };
+}
+
+// ---------- Scritture ----------
+// Righe nuove: insert. Righe esistenti: update (i permessi dell'addetta consentono solo le modifiche)
+export async function insertRow(collection, row) {
+  const { error } = await neon.from(TABLES[collection]).insert([toDb[collection](row)]);
+  return error;
+}
+export async function updateRow(collection, row) {
+  const { id, ...fields } = toDb[collection](row);
+  const { error } = await neon.from(TABLES[collection]).update(fields).eq("id", id);
+  return error;
+}
+export async function upsertRows(collection, rows) {
+  const { error } = await neon.from(TABLES[collection]).upsert(rows.map(toDb[collection]), { onConflict: "id" });
+  return error;
+}
+export async function deleteRows(collection, ids) {
+  const { error } = await neon.from(TABLES[collection]).delete().in("id", ids);
+  return error;
+}
+export async function saveService(clientId, v) {
+  const { error } = await neon.from("pz_services").upsert([{ client_id: String(clientId), pulizie: !!v.pulizie, guida: !!v.guida }], { onConflict: "client_id" });
+  return error;
+}
+export async function saveSettings(settings) {
+  const { error } = await neon.from("pz_settings").update({ data: settings }).eq("id", 1);
+  return error;
+}
+export async function saveGuide(apartmentId, data) {
+  const { error } = await neon.from("pz_guides").upsert([{ apartment_id: apartmentId, data, updated_at: new Date().toISOString() }], { onConflict: "apartment_id" });
+  return error;
+}
+export async function insertPayslip(row) {
+  const { error } = await neon.from("pz_payslips").upsert([{
+    id: row.id, cleaner_id: row.cleanerId, month: row.month, file_name: row.fileName, mime: row.mime, file_data: row.fileData,
+  }], { onConflict: "cleaner_id,month" });
+  return error;
+}
+export async function payslipFile(id) {
+  const { data, error } = await neon.from("pz_payslips").select("file_data, mime").eq("id", id).single();
+  if (error) return { ok: false, error: error.message };
+  return { ok: true, data: data.file_data, mime: data.mime };
+}
+export async function claimCleaner() {
+  const { data, error } = await neon.rpc("pz_claim_cleaner");
+  if (error) return { ok: false, error: error.message };
+  return data || { ok: false };
+}
+
+// ---------- Funzioni su Vercel (cartella /api) ----------
+export async function callApi(path, body) {
+  try {
+    const res = await fetch(path, {
+      method: body ? "POST" : "GET",
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: json.error || `Errore ${res.status}` };
+    return { ok: true, ...json };
+  } catch (e) {
+    return { ok: false, error: e.message || String(e) };
+  }
+}

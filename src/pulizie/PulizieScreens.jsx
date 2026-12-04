@@ -875,18 +875,51 @@ function EmptyState({ text }) {
   return <p className="text-sm text-gray-400 text-center py-8">{text}</p>;
 }
 
+function AddApartmentForm({ title, onSave, onCancel }) {
+  const [name, setName] = useState("");
+  const [address, setAddress] = useState("");
+  const [err, setErr] = useState("");
+  return (
+    <div className="border border-gray-200 rounded-2xl p-4 space-y-3">
+      <div className="text-sm font-bold text-gray-900">{title}</div>
+      <label className="block text-xs font-bold text-gray-700">Nome dell'appartamento
+        <Input placeholder="Es. Appartamento Mestre" value={name} onChange={(e) => { setName(e.target.value); setErr(""); }} />
+      </label>
+      <label className="block text-xs font-bold text-gray-700">Indirizzo
+        <Input placeholder="Via Piave 12, Mestre" value={address} onChange={(e) => setAddress(e.target.value)} />
+      </label>
+      {err && <p className="text-sm text-rose-600">{err}</p>}
+      <div className="flex gap-2">
+        {onCancel && <button onClick={onCancel} className="flex-1 border border-gray-300 rounded-lg py-2.5 text-sm font-semibold">Annulla</button>}
+        <button onClick={() => (name.trim() ? onSave({ name: name.trim(), address: address.trim() }) : setErr("Scrivi il nome dell'appartamento."))} className="flex-1 bg-gray-900 text-white rounded-lg py-2.5 text-sm font-bold">Aggiungi</button>
+      </div>
+    </div>
+  );
+}
+
 export function GuidaHostScreen({ client }) {
   const s = P.usePulizie();
   const myApts = s.apartments.filter((a) => a.clientId === client.id);
   const single = myApts.length === 1;
-  const [aptId, setAptId] = useState(single ? myApts[0].id : null);
+  const [pickedId, setAptId] = useState(null);
+  const [showList, setShowList] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [page, setPage] = useState(null);
   const [editing, setEditing] = useState(null);
+  // Con un solo appartamento si entra direttamente nella sua guida
+  const aptId = pickedId && myApts.some((a) => a.id === pickedId) ? pickedId : single && !showList ? myApts[0].id : null;
+  const addApt = ({ name, address }) => {
+    const id = P.addApartment(client.id, name, address);
+    setAdding(false);
+    setShowList(false);
+    setAptId(id);
+  };
   if (myApts.length === 0) {
     return (
-      <div className="px-6 pt-5">
-        <Header title="Guida ospiti" />
-        <EmptyState text="Aggiungi prima un appartamento nella sezione Pulizie." />
+      <div className="px-6 pt-5 pb-8">
+        <Header title="Guida ospiti" subtitle="Crea la guida che gli ospiti aprono con il QR code." />
+        <AddApartmentForm title="Aggiungi il tuo appartamento" onSave={addApt} />
+        <p className="text-xs text-gray-500 mt-3">Gli appartamenti sono gli stessi della sezione Pulizie, se è attiva: non serve inserirli due volte.</p>
       </div>
     );
   }
@@ -918,6 +951,13 @@ export function GuidaHostScreen({ client }) {
             </button>
           );
         })}
+        {adding ? (
+          <AddApartmentForm title="Nuovo appartamento" onSave={addApt} onCancel={() => setAdding(false)} />
+        ) : (
+          <button onClick={() => setAdding(true)} className="w-full border border-dashed border-gray-300 rounded-2xl py-3 text-sm font-semibold text-gray-700 flex items-center justify-center gap-2">
+            <Plus size={16} /> Aggiungi appartamento
+          </button>
+        )}
       </div>
     );
   }
@@ -1056,12 +1096,12 @@ export function GuidaHostScreen({ client }) {
   const done = [g.welcome && g.pin, g.sections.length, g.services.length, g.places.length, g.emergency.length].filter(Boolean).length;
   return (
     <div className="px-6 pt-5 pb-8">
-      <Header title={single ? "Guida ospiti" : apt.name} subtitle="Quello che vedono gli ospiti con il QR code" onBack={single ? undefined : () => setAptId(null)} />
+      <Header title={apt.name} subtitle="Quello che vedono gli ospiti con il QR code" onBack={() => { setAptId(null); setShowList(true); }} />
       <SaveBanner />
 
       <div className="bg-gray-900 text-white rounded-2xl p-4 mb-5">
         <div className="flex items-center justify-between mb-1">
-          <div className="font-bold">{single ? apt.name : "La tua guida"}</div>
+          <div className="font-bold">La tua guida</div>
           <span className="text-[11px] font-semibold bg-white/15 rounded-full px-2 py-0.5">{done}/5 completate</span>
         </div>
         <div className="h-1.5 bg-white/15 rounded-full overflow-hidden mb-3"><div className="h-full bg-emerald-400" style={{ width: `${(done / 5) * 100}%` }} /></div>

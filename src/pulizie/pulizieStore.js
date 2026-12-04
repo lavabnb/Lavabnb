@@ -460,11 +460,11 @@ export function resetSession() {
 export function updateApartment(id, fields) {
   update((s) => ({ ...s, apartments: s.apartments.map((a) => (a.id === id ? { ...a, ...fields } : a)) }));
 }
-export function addApartment(clientId, name) {
+export function addApartment(clientId, name, address = "") {
   const id = nextId("apt");
   update((s) => ({
     ...s,
-    apartments: [...s.apartments, { id, clientId, name, address: "", icalLinks: [], checkoutTime: "10:00", cleaningFrom: "10:00", cleaningTo: "13:00", kit: "", autoOrder: true, preferredCleanerId: null, price: 0 }],
+    apartments: [...s.apartments, { id, clientId, name, address, icalLinks: [], checkoutTime: "10:00", cleaningFrom: "10:00", cleaningTo: "13:00", kit: "", autoOrder: true, preferredCleanerId: null, price: 0 }],
   }));
   return id;
 }

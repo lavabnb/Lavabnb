@@ -67,8 +67,18 @@ async function syncApartment(apt, settings) {
   const ignored = links.filter((l) => !active.includes(l)).map((l) => l.platform);
   let created = 0;
   for (const date of [...dates].sort()) {
-    const exists = await q(`select 1 from pz_cleanings where apartment_id = $1 and date = $2`, [apt.id, date]);
-    if (exists.length) continue;
+    const exists = await q(`select id, status, cleaner_id from pz_cleanings where apartment_id = $1 and date = $2`, [apt.id, date]);
+    if (exists.length) {
+      // Pulizia annullata in passato (es. link vecchio o sbagliato) ma la prenotazione c'è: si riattiva
+      const old = exists[0];
+      if (old.status === "annullata") {
+        await q(`update pz_cleanings set status = $2, source = $3 where id = $1`, [old.id, old.cleaner_id ? "assegnata" : "da_assegnare", sources[date]]);
+        created++;
+        if (old.cleaner_id) await notify(`cleaner:${old.cleaner_id}`, "turno", `Pulizia di nuovo in programma: ${apt.name}, ${short(date)}`);
+        else await notify("admin", "assegnare", `Pulizia da assegnare: ${apt.name}, ${short(date)}`);
+      }
+      continue;
+    }
     const time = apt.cleaning_from || "10:00";
     const { cleanerId, assignedBy } = await pickCleaner(settings, apt, date, time);
     const ins = await q(

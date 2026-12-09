@@ -110,15 +110,24 @@ export async function loadAll() {
 
 // ---------- Scritture ----------
 // Righe nuove: insert. Righe esistenti: update (i permessi dell'addetta consentono solo le modifiche)
+// Colonne nuove non ancora viste dalla Data API di Neon ("schema cache"): si riprova senza
+const staleCache = (e) => e && /schema cache/i.test(e.message || "");
+async function retryOld(collection, fn) {
+  let res = await fn();
+  if (staleCache(res.error) && collection === "apartments" && schemaV2) { schemaV2 = false; res = await fn(); }
+  return res;
+}
 export async function insertRow(collection, row) {
-  const { error } = await neon.from(TABLES[collection]).insert([toDb[collection](row)]);
+  const { error } = await retryOld(collection, () => neon.from(TABLES[collection]).insert([toDb[collection](row)]));
   // Riga già creata da un altro dispositivo (es. appartamento importato due volte): va bene così
   if (error && (error.code === "23505" || /duplicate key/i.test(error.message || ""))) return null;
   return error;
 }
 export async function updateRow(collection, row) {
-  const { id, ...fields } = toDb[collection](row);
-  const { error } = await neon.from(TABLES[collection]).update(fields).eq("id", id);
+  const { error } = await retryOld(collection, () => {
+    const { id, ...fields } = toDb[collection](row);
+    return neon.from(TABLES[collection]).update(fields).eq("id", id);
+  });
   return error;
 }
 export async function upsertRows(collection, rows) {

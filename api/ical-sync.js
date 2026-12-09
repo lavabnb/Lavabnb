@@ -4,7 +4,7 @@
 // Se un appartamento ha un channel manager collegato, si usa solo quello.
 // Se una prenotazione sparisce dai calendari, la pulizia futura viene annullata e l'addetta avvisata.
 import { q, uuid } from "./_db.js";
-import { checkoutDates } from "./_ical.js";
+import { checkoutDates, parseIcs } from "./_ical.js";
 
 const isCM = (l) => String(l.platform || "").startsWith("Channel manager");
 const short = (d) => d.split("-").reverse().slice(0, 2).join("/");
@@ -13,7 +13,7 @@ async function fetchIcs(url) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 12000);
   try {
-    const r = await fetch(url, { signal: ctrl.signal, headers: { "User-Agent": "LavaBNB-Calendar/1.0" } });
+    const r = await fetch(url, { signal: ctrl.signal, headers: { "User-Agent": "Mozilla/5.0 (compatible; LavaBNB-Calendar/1.0)", Accept: "text/calendar, text/plain, */*" } });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return await r.text();
   } finally {
@@ -40,21 +40,27 @@ async function pickCleaner(settings, apt, date, time) {
 async function syncApartment(apt, settings) {
   const links = apt.ical_links || [];
   const active = links.some(isCM) ? links.filter(isCM) : links;
-  if (!active.length) return { created: 0, cancelled: 0, errors: [] };
+  if (!active.length) return { created: 0, cancelled: 0, errors: [], details: [] };
   const dates = new Set();
   const sources = {};
   const errors = [];
+  const details = [];
   for (const l of active) {
     try {
       const text = await fetchIcs(l.url);
+      if (!/BEGIN:VCALENDAR/i.test(text)) throw new Error("il link non restituisce un calendario iCal (controlla di aver copiato il link di esportazione)");
       // Sicurezza: un calendario senza nessun evento potrebbe essere un errore del portale; non si annulla nulla
       if (!/BEGIN:VEVENT/.test(text)) errors.push(`${l.platform}: calendario vuoto`);
       const src = String(l.platform || "iCal").replace("Channel manager (", "").replace(")", "");
-      checkoutDates(text, l.url).forEach((d) => { dates.add(d); sources[d] = sources[d] || src; });
+      const found = checkoutDates(text, l.url);
+      found.forEach((d) => { dates.add(d); sources[d] = sources[d] || src; });
+      details.push({ platform: l.platform, ok: true, events: parseIcs(text).length, checkouts: found });
     } catch (e) {
       errors.push(`${l.platform}: ${e.message}`);
+      details.push({ platform: l.platform, ok: false, error: e.name === "AbortError" ? "il calendario non risponde" : e.message });
     }
   }
+  const ignored = links.filter((l) => !active.includes(l)).map((l) => l.platform);
   let created = 0;
   for (const date of [...dates].sort()) {
     const exists = await q(`select 1 from pz_cleanings where apartment_id = $1 and date = $2`, [apt.id, date]);
@@ -88,7 +94,7 @@ async function syncApartment(apt, settings) {
       if (c.cleaner_id) await notify(`cleaner:${c.cleaner_id}`, "turno", `Pulizia annullata (prenotazione cancellata): ${apt.name}, ${short(d)}`);
     }
   }
-  return { created, cancelled, errors };
+  return { created, cancelled, errors, details, ignored };
 }
 
 export default async function handler(req, res) {
@@ -102,15 +108,17 @@ export default async function handler(req, res) {
     const apts = all
       ? await q(`select a.* from pz_apartments a join pz_services s on s.client_id = a.client_id where s.pulizie`)
       : await q(`select * from pz_apartments where id = $1`, [apartmentId]);
-    let created = 0, cancelled = 0;
+    let created = 0, cancelled = 0, details = [], ignored = [];
     const errors = [];
     for (const apt of apts) {
       const r = await syncApartment(apt, settings);
       created += r.created;
       cancelled += r.cancelled;
       r.errors.forEach((e) => errors.push(`${apt.name} · ${e}`));
+      if (!all) { details = r.details; ignored = r.ignored || []; }
     }
-    return res.status(200).json({ ok: true, apartments: apts.length, created, cancelled, errors });
+    if (!all && !apts.length) return res.status(404).json({ error: "Appartamento non trovato: salva l'appartamento e riprova" });
+    return res.status(200).json({ ok: true, apartments: apts.length, created, cancelled, errors, details, ignored });
   } catch (e) {
     console.error("api/ical-sync", e);
     return res.status(500).json({ error: e.message || "Errore del server" });

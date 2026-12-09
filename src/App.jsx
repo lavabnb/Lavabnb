@@ -47,6 +47,7 @@ import {
   claimCleaner,
   loadGuest,
   refreshIfIdle,
+  syncFromAddresses,
 } from "./pulizie/pulizieStore";
 
 // ---------- Date helpers ----------
@@ -302,6 +303,73 @@ function ScreenHeader({ title, subtitle, onBack }) {
   );
 }
 
+// Intestazione compatta per le schermate di lavoro (lascia più spazio al contenuto)
+function CompactHeader({ title, onBack }) {
+  return (
+    <button onClick={onBack} className="flex items-center gap-1.5 text-gray-900 mb-2">
+      <ChevronLeft size={20} />
+      <span className="text-lg font-bold">{title}</span>
+    </button>
+  );
+}
+
+// Quantità: si può scrivere il numero oppure usare − e +
+function QtyStepper({ value, onChange, max = 9999 }) {
+  const [text, setText] = useState(String(value || 0));
+  useEffect(() => { setText(String(value || 0)); }, [value]);
+  const commit = (raw) => {
+    const n = Math.max(0, Math.min(max, parseInt(String(raw).replace(/\D/g, ""), 10) || 0));
+    setText(String(n));
+    if (n !== (value || 0)) onChange(n);
+  };
+  return (
+    <div className="flex items-center gap-1.5 shrink-0">
+      <button
+        onClick={() => onChange(Math.max(0, (value || 0) - 1))}
+        className="w-9 h-9 border border-gray-300 rounded-lg flex items-center justify-center"
+        aria-label="Togli un pezzo"
+      >
+        <Minus size={16} />
+      </button>
+      <input
+        type="text"
+        inputMode="numeric"
+        pattern="[0-9]*"
+        value={text}
+        onFocus={(e) => e.target.select()}
+        onChange={(e) => {
+          const t = e.target.value.replace(/\D/g, "").slice(0, 4);
+          setText(t);
+          if (t !== "") onChange(Math.min(max, parseInt(t, 10)));
+        }}
+        onBlur={(e) => commit(e.target.value)}
+        className={`w-14 h-9 border rounded-lg text-center font-bold text-base ${value ? "border-gray-900 text-gray-900" : "border-gray-300 text-gray-500"}`}
+        aria-label="Numero di pezzi"
+      />
+      <button
+        onClick={() => onChange(Math.min(max, (value || 0) + 1))}
+        className="w-9 h-9 border border-gray-300 rounded-lg flex items-center justify-center"
+        aria-label="Aggiungi un pezzo"
+      >
+        <Plus size={16} />
+      </button>
+    </div>
+  );
+}
+
+// Riga di un capo nell'ordine: nome e prezzo a sinistra, quantità a destra
+function OrderItemRow({ item, price, qty, onChange }) {
+  return (
+    <div className={`border rounded-2xl px-4 py-3 mb-2.5 flex items-center gap-3 ${qty ? "border-gray-900 bg-gray-50" : "border-gray-200"}`}>
+      <div className="flex-1 min-w-0">
+        <div className="font-bold text-gray-900 leading-tight">{item.name}</div>
+        <div className="text-xs text-gray-500 mt-0.5">€{price.toFixed(2)}/pezzo{qty ? ` · €${(qty * price).toFixed(2)}` : ""}</div>
+      </div>
+      <QtyStepper value={qty} onChange={onChange} />
+    </div>
+  );
+}
+
 // ================= CLIENTI (lato Lavanderia) =================
 function ClientiListScreen({ clients, orders, onOpen }) {
   return (
@@ -442,7 +510,7 @@ function ClientDetailScreen({
         </div>
       )}
 
-      <ServiziExtraCard client={client} />
+      <ServiziExtraCard client={client} addresses={addresses} />
 
       <div className="border border-gray-200 rounded-2xl p-4 mb-6">
         <div className="text-sm font-bold text-gray-900 mb-2">Metodo di pagamento preferito</div>
@@ -2007,6 +2075,7 @@ function AdminNewOrderScreen({ clients, catalog, returns, addresses, onAddAddres
   const [submitError, setSubmitError] = useState("");
   const [selectedAddressId, setSelectedAddressId] = useState(null);
   const [addingAddress, setAddingAddress] = useState(false);
+  const [showTotals, setShowTotals] = useState(false);
 
   const client = clients.find((c) => c.id === clientId);
   const availableReturns = (returns || []).filter((r) => r.clientId === clientId && !r.applied);
@@ -2049,35 +2118,50 @@ function AdminNewOrderScreen({ clients, catalog, returns, addresses, onAddAddres
   const allEnabled = client ? catalog.filter((it) => client.pricing[it.id] !== undefined) : [];
   const total = allEnabled.reduce((s, it) => s + (qty[it.id] || 0) * client.pricing[it.id], 0);
   const itemCount = Object.values(qty).reduce((a, b) => a + b, 0);
-  const setItemQty = (id, delta) =>
-    setQty((q) => ({ ...q, [id]: Math.max(0, (q[id] || 0) + delta) }));
+  const setItemQtyTo = (id, n) => setQty((q) => ({ ...q, [id]: Math.max(0, n) }));
 
   return (
     <div className="flex flex-col h-full">
-      <div className="px-6 pt-5">
-        <ScreenHeader
-          title="Nuovo Ordine"
-          subtitle="Crea un ordine e assegnalo a un cliente"
-          onBack={onBack}
-        />
-        <div className="mb-3">
-          <div className="text-xs font-semibold text-gray-500 mb-1.5">Cliente</div>
-          <select
-            value={clientId}
-            onChange={(e) => setClientId(e.target.value)}
-            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
-          >
-            {eligibleClients.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
+      <div className="px-6 pt-4">
+        <CompactHeader title="Nuovo ordine" onBack={onBack} />
+        <div className="grid grid-cols-2 gap-2 mb-2">
+          <label className="min-w-0">
+            <span className="block text-[11px] font-semibold text-gray-500 mb-0.5">Cliente</span>
+            <select
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-sm bg-white"
+            >
+              {eligibleClients.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {!addingAddress && (
+            <label className="min-w-0">
+              <span className="flex items-center justify-between text-[11px] font-semibold text-gray-500 mb-0.5">
+                Consegna presso
+                <button type="button" onClick={() => setAddingAddress(true)} className="underline">+ nuova</button>
+              </span>
+              <select
+                value={selectedAddressId || ""}
+                onChange={(e) => setSelectedAddressId(Number(e.target.value))}
+                className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-sm bg-white"
+              >
+                {clientAddresses.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
 
-        <div className="mb-3">
-          <div className="text-xs font-semibold text-gray-500 mb-1.5">Consegna presso</div>
-          {addingAddress ? (
+        <div className="mb-2">
+          {addingAddress && (
             <AddressForm
               initial={null}
               onSave={async (fields) => {
@@ -2087,26 +2171,6 @@ function AdminNewOrderScreen({ clients, catalog, returns, addresses, onAddAddres
               }}
               onCancel={() => clientAddresses.length > 0 && setAddingAddress(false)}
             />
-          ) : (
-            <>
-              <select
-                value={selectedAddressId || ""}
-                onChange={(e) => setSelectedAddressId(Number(e.target.value))}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-1.5"
-              >
-                {clientAddresses.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.label} — {a.address}
-                  </option>
-                ))}
-              </select>
-              <button
-                onClick={() => setAddingAddress(true)}
-                className="text-xs font-semibold text-gray-500 underline"
-              >
-                + Aggiungi una struttura per questo cliente
-              </button>
-            </>
           )}
         </div>
       </div>
@@ -2116,7 +2180,7 @@ function AdminNewOrderScreen({ clients, catalog, returns, addresses, onAddAddres
           <button
             key={c}
             onClick={() => setCategory(c)}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-full text-sm font-semibold whitespace-nowrap mb-2 ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-semibold whitespace-nowrap mb-2 ${
               category === c ? "bg-gray-900 text-white" : "text-gray-500"
             }`}
           >
@@ -2126,30 +2190,15 @@ function AdminNewOrderScreen({ clients, catalog, returns, addresses, onAddAddres
         ))}
       </div>
 
-      <div className="flex-1 overflow-y-auto px-6 py-5">
+      <div className="flex-1 overflow-y-auto px-6 py-3">
         {items.map((item) => (
-          <div key={item.id} className="border border-gray-200 rounded-2xl p-5 mb-4">
-            <div className="font-bold text-gray-900">{item.name}</div>
-            <div className="text-sm text-gray-500 mt-1">
-              €{client.pricing[item.id].toFixed(2)}/pezzo
-            </div>
-            <div className="flex items-center gap-3 mt-4">
-              <span className="text-sm font-semibold text-gray-700">Quantità:</span>
-              <button
-                onClick={() => setItemQty(item.id, -1)}
-                className="w-9 h-9 border border-gray-300 rounded-lg flex items-center justify-center"
-              >
-                <Minus size={16} />
-              </button>
-              <span className="w-8 text-center font-semibold">{qty[item.id] || 0}</span>
-              <button
-                onClick={() => setItemQty(item.id, 1)}
-                className="w-9 h-9 border border-gray-300 rounded-lg flex items-center justify-center"
-              >
-                <Plus size={16} />
-              </button>
-            </div>
-          </div>
+          <OrderItemRow
+            key={item.id}
+            item={item}
+            price={client.pricing[item.id]}
+            qty={qty[item.id] || 0}
+            onChange={(n) => setItemQtyTo(item.id, n)}
+          />
         ))}
 
         <label className="flex items-center gap-2 mt-2 mb-3 select-none">
@@ -2208,7 +2257,16 @@ function AdminNewOrderScreen({ clients, catalog, returns, addresses, onAddAddres
         </div>
       )}
 
-      <div className="px-6 pb-6 pt-2 border-t border-gray-100">
+      <div className="px-6 pb-4 pt-2 border-t border-gray-100">
+        <button onClick={() => setShowTotals((v) => !v)} className="w-full flex items-center justify-between text-sm mb-2">
+          <span className="text-gray-600">{itemCount} capi · <span className="underline">{showTotals ? "nascondi dettagli" : "dettagli"}</span></span>
+          <span className="font-bold text-gray-900">
+            Totale €
+            {Math.max(0, total + (client.deliveryEnabled ? client.deliveryFee : 0) - selectedReturnsTotal).toFixed(2)}
+          </span>
+        </button>
+        {showTotals && (
+        <div className="bg-gray-50 rounded-xl px-3 py-2 mb-2">
         <div className="flex items-center justify-between mb-2 text-xs">
           <span className="text-gray-500">Consegna</span>
           {client.deliveryEnabled ? (
@@ -2268,6 +2326,8 @@ function AdminNewOrderScreen({ clients, catalog, returns, addresses, onAddAddres
             ).toFixed(2)}
           </div>
         )}
+        </div>
+        )}
         {submitError && (
           <div className="bg-rose-50 border border-rose-200 text-rose-600 text-sm rounded-xl px-3 py-2 mb-2">
             {submitError}
@@ -2302,7 +2362,7 @@ function AdminNewOrderScreen({ clients, catalog, returns, addresses, onAddAddres
               setSubmitError(res.error || "Non è stato possibile creare l'ordine. Riprova.");
             }
           }}
-          className="w-full bg-gray-900 disabled:bg-gray-300 text-white rounded-xl py-3.5 font-bold"
+          className="w-full bg-gray-900 disabled:bg-gray-300 text-white rounded-xl py-2.5 font-bold"
         >
           {submitting ? "Creazione in corso..." : "Crea Ordine"}
         </button>
@@ -4163,6 +4223,7 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
     () => addresses.find((a) => a.isDefault)?.id || addresses[0]?.id || null
   );
   const [addingAddress, setAddingAddress] = useState(addresses.length === 0);
+  const [showTotals, setShowTotals] = useState(false);
 
   if (categories.length === 0) {
     return (
@@ -4182,8 +4243,7 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
   const total = allEnabled.reduce((s, it) => s + (qty[it.id] || 0) * client.pricing[it.id], 0);
   const itemCount = Object.values(qty).reduce((a, b) => a + b, 0);
 
-  const setItemQty = (id, delta) =>
-    setQty((q) => ({ ...q, [id]: Math.max(0, (q[id] || 0) + delta) }));
+  const setItemQtyTo = (id, n) => setQty((q) => ({ ...q, [id]: Math.max(0, n) }));
   const updateSlot = (i, field, value) =>
     setSlots((s) => s.map((sl, idx) => (idx === i ? { ...sl, [field]: value } : sl)));
   const addSlot = () => setSlots((s) => [...s, { date: addDaysISO(isoToday(), 2), time: "09:00" }]);
@@ -4198,16 +4258,11 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
 
   return (
     <div className="flex flex-col h-full">
-      <div className="px-6 pt-5">
-        <ScreenHeader
-          title="Nuovo Ordine"
-          subtitle="Crea un nuovo ordine per la biancheria"
-          onBack={onBack}
-        />
+      <div className="px-6 pt-4">
+        <CompactHeader title="Nuovo ordine" onBack={onBack} />
       </div>
 
       <div className="px-6 mb-2">
-        <div className="text-xs font-semibold text-gray-500 mb-2">Consegna presso</div>
         {addingAddress ? (
           <AddressForm
             onSave={async (fields) => {
@@ -4219,23 +4274,27 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
           />
         ) : (
           <>
-            <select
-              value={selectedAddressId || ""}
-              onChange={(e) => setSelectedAddressId(Number(e.target.value))}
-              className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm mb-2"
-            >
-              {addresses.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.label} — {a.address}
-                </option>
-              ))}
-            </select>
-            <button
-              onClick={() => setAddingAddress(true)}
-              className="text-xs font-semibold text-gray-500 underline"
-            >
-              + Aggiungi un'altra struttura
-            </button>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-semibold text-gray-500 shrink-0">Consegna presso</span>
+              <select
+                value={selectedAddressId || ""}
+                onChange={(e) => setSelectedAddressId(Number(e.target.value))}
+                className="flex-1 min-w-0 border border-gray-300 rounded-lg px-2 py-1.5 text-sm bg-white"
+              >
+                {addresses.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.label} — {a.address}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={() => setAddingAddress(true)}
+                className="w-8 h-8 border border-gray-300 rounded-lg flex items-center justify-center shrink-0"
+                aria-label="Aggiungi un'altra struttura"
+              >
+                <Plus size={15} />
+              </button>
+            </div>
           </>
         )}
       </div>
@@ -4245,7 +4304,7 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
           <button
             key={c}
             onClick={() => setCategory(c)}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-full text-sm font-semibold whitespace-nowrap mb-2 ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-semibold whitespace-nowrap mb-2 ${
               category === c ? "bg-gray-900 text-white" : "text-gray-500"
             }`}
           >
@@ -4255,30 +4314,15 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
         ))}
       </div>
 
-      <div className="flex-1 overflow-y-auto px-6 py-5">
+      <div className="flex-1 overflow-y-auto px-6 py-3">
         {items.map((item) => (
-          <div key={item.id} className="border border-gray-200 rounded-2xl p-5 mb-4">
-            <div className="font-bold text-gray-900">{item.name}</div>
-            <div className="text-sm text-gray-500 mt-1">
-              €{client.pricing[item.id].toFixed(2)}/pezzo
-            </div>
-            <div className="flex items-center gap-3 mt-4">
-              <span className="text-sm font-semibold text-gray-700">Quantità:</span>
-              <button
-                onClick={() => setItemQty(item.id, -1)}
-                className="w-9 h-9 border border-gray-300 rounded-lg flex items-center justify-center"
-              >
-                <Minus size={16} />
-              </button>
-              <span className="w-8 text-center font-semibold">{qty[item.id] || 0}</span>
-              <button
-                onClick={() => setItemQty(item.id, 1)}
-                className="w-9 h-9 border border-gray-300 rounded-lg flex items-center justify-center"
-              >
-                <Plus size={16} />
-              </button>
-            </div>
-          </div>
+          <OrderItemRow
+            key={item.id}
+            item={item}
+            price={client.pricing[item.id]}
+            qty={qty[item.id] || 0}
+            onChange={(n) => setItemQtyTo(item.id, n)}
+          />
         ))}
 
         <div className="border border-gray-200 rounded-2xl overflow-hidden mb-4">
@@ -4454,7 +4498,13 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
         </div>
       </div>
 
-      <div className="px-6 pb-6 pt-2 border-t border-gray-100">
+      <div className="px-6 pb-4 pt-2 border-t border-gray-100">
+        <button onClick={() => setShowTotals((v) => !v)} className="w-full flex items-center justify-between text-sm mb-2">
+          <span className="text-gray-600">{itemCount} capi · <span className="underline">{showTotals ? "nascondi dettagli" : "dettagli"}</span></span>
+          <span className="font-bold text-gray-900">Imponibile €{(total + (client.deliveryEnabled ? client.deliveryFee : 0)).toFixed(2)}</span>
+        </button>
+        {showTotals && (
+        <div className="bg-gray-50 rounded-xl px-3 py-2 mb-2">
         <div className="flex items-center justify-between mb-2 text-xs">
           <span className="text-gray-500">Consegna</span>
           {client.deliveryEnabled ? (
@@ -4485,6 +4535,8 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
             {((total + (client.deliveryEnabled ? client.deliveryFee : 0)) * 0.22).toFixed(2)} — Totale con
             IVA: €{((total + (client.deliveryEnabled ? client.deliveryFee : 0)) * 1.22).toFixed(2)}
           </div>
+        )}
+        </div>
         )}
         {submitError && (
           <div className="bg-rose-50 border border-rose-200 text-rose-600 text-sm rounded-xl px-3 py-2 mb-2">
@@ -4527,7 +4579,7 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
               setSubmitError(res.error || "Non è stato possibile creare l'ordine. Riprova.");
             }
           }}
-          className="w-full bg-gray-900 disabled:bg-gray-300 text-white rounded-xl py-3.5 font-bold"
+          className="w-full bg-gray-900 disabled:bg-gray-300 text-white rounded-xl py-2.5 font-bold"
         >
           {submitting ? "Creazione in corso..." : "Conferma Ordine"}
         </button>
@@ -6406,6 +6458,12 @@ function ClienteDashboard({ data, client, actions }) {
   // Sezioni sbloccate dalla lavanderia per questo cliente
   const pulizieState = usePulizie();
   const extra = pulizieState.services[client.id] || {};
+  // Le strutture della biancheria diventano anche appartamenti per pulizie e guida
+  const strutture = (data.addresses || []).filter((a) => a.clientId === client.id);
+  useEffect(() => {
+    if ((extra.pulizie || extra.guida) && pulizieState.loaded) syncFromAddresses(client.id, strutture);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [extra.pulizie, extra.guida, pulizieState.loaded, strutture.length, client.id]);
   const bottomItems = [
     { key: "ordini", label: "Biancheria", icon: <Shirt size={18} /> },
     { key: "riepilogo", label: "Riepilogo", icon: <BarChart3 size={18} /> },

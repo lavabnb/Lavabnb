@@ -100,8 +100,8 @@ export default async function handler(req, res) {
 
     const settings = ((await q(`select data from pz_settings where id = 1`))[0] || {}).data || {};
     const apts = all
-      ? await q(`select a.* from pz_apartments a join pz_services s on s.client_id = a.client_id where s.pulizie`)
-      : await q(`select * from pz_apartments where id = $1`, [apartmentId]);
+      ? await q(`select a.* from pz_apartments a join pz_services s on s.client_id = a.client_id where s.pulizie and not a.pulizie_off`)
+      : await q(`select * from pz_apartments where id = $1 and not pulizie_off`, [apartmentId]);
     let created = 0, cancelled = 0;
     const errors = [];
     for (const apt of apts) {

@@ -12,7 +12,7 @@ export default async function handler(req, res) {
       onBeforeGenerateToken: async (pathname, clientPayload) => {
         const p = JSON.parse(clientPayload || "{}");
         const apt = (await q(
-          `select a.id, a.client_id, coalesce(s.guida, false) as guida
+          `select a.id, a.client_id, coalesce(s.guida, false) and not a.guida_off as guida
              from pz_apartments a left join pz_services s on s.client_id = a.client_id where a.id = $1`,
           [String(p.apartmentId || "")]
         ))[0];

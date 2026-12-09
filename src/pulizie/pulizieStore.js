@@ -92,7 +92,7 @@ function demoState() {
   ],
   apartments: [
     {
-      id: "apt-1", clientId: 1, name: "App. Mestre", address: "Via Piave 12, Mestre",
+      id: "apt-1", clientId: 1, addressId: "1", pulizieOff: false, guidaOff: false, name: "App. Mestre", address: "Via Piave 12, Mestre",
       icalLinks: [
         { id: "i1", platform: "Airbnb", url: "https://www.airbnb.it/calendar/ical/123.ics" },
         { id: "i2", platform: "Booking", url: "https://ical.booking.com/v1/export?t=abc" },
@@ -102,7 +102,7 @@ function demoState() {
       preferredCleanerId: "cl-1", price: 45,
     },
     {
-      id: "apt-2", clientId: 1, name: "App. Mira", address: "Via Nazionale 40, Mira",
+      id: "apt-2", clientId: 1, addressId: "2", pulizieOff: false, guidaOff: false, name: "App. Mira", address: "Via Nazionale 40, Mira",
       icalLinks: [{ id: "i3", platform: "Airbnb", url: "https://www.airbnb.it/calendar/ical/456.ics" }],
       checkoutTime: "11:00", cleaningFrom: "11:00", cleaningTo: "14:00",
       kit: "1 lenzuolo matrimoniale, 2 asciugamani", autoOrder: true,
@@ -464,9 +464,32 @@ export function addApartment(clientId, name, address = "") {
   const id = nextId("apt");
   update((s) => ({
     ...s,
-    apartments: [...s.apartments, { id, clientId, name, address, icalLinks: [], checkoutTime: "10:00", cleaningFrom: "10:00", cleaningTo: "13:00", kit: "", autoOrder: true, preferredCleanerId: null, price: 0 }],
+    apartments: [...s.apartments, { id, clientId, addressId: null, pulizieOff: false, guidaOff: false, name, address, icalLinks: [], checkoutTime: "10:00", cleaningFrom: "10:00", cleaningTo: "13:00", kit: "", autoOrder: true, preferredCleanerId: null, price: 0 }],
   }));
   return id;
+}
+// Gli appartamenti già registrati per la biancheria (strutture/indirizzi del cliente) diventano
+// anche appartamenti per pulizie e guida. Si crea solo quello che manca; il nome resta modificabile.
+export function syncFromAddresses(clientId, addresses) {
+  const missing = (addresses || []).filter(
+    (a) => !state.apartments.some((x) => x.clientId === clientId && String(x.addressId) === String(a.id))
+  );
+  if (!missing.length || !state.loaded) return;
+  update((s) => ({
+    ...s,
+    apartments: [
+      ...s.apartments,
+      ...missing.map((a) => ({
+        id: `indirizzo-${a.id}`, clientId, addressId: String(a.id), name: a.label || a.address, address: a.address || "",
+        icalLinks: [], checkoutTime: "10:00", cleaningFrom: "10:00", cleaningTo: "13:00", kit: "", autoOrder: true,
+        preferredCleanerId: null, price: 0, pulizieOff: false, guidaOff: false,
+      })),
+    ],
+  }));
+}
+// Esclude (o rimette) un appartamento dalle pulizie o dalla guida, senza cancellarlo
+export function setAptExcluded(apartmentId, service, excluded) {
+  updateApartment(apartmentId, { [service === "pulizie" ? "pulizieOff" : "guidaOff"]: excluded });
 }
 export function updateGuide(apartmentId, fields) {
   update((s) => ({ ...s, guides: { ...s.guides, [apartmentId]: { ...emptyGuide(), ...(s.guides[apartmentId] || {}), ...fields } } }));

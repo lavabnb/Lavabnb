@@ -12,6 +12,7 @@ const fromDb = {
     id: r.id, clientId: num(r.client_id), name: r.name, address: r.address, icalLinks: r.ical_links || [],
     checkoutTime: time5(r.checkout_time), cleaningFrom: time5(r.cleaning_from), cleaningTo: time5(r.cleaning_to),
     kit: r.kit, autoOrder: r.auto_order, preferredCleanerId: r.preferred_cleaner_id, price: Number(r.price),
+    addressId: r.address_id, pulizieOff: !!r.pulizie_off, guidaOff: !!r.guida_off,
   }),
   cleanings: (r) => ({
     id: r.id, apartmentId: r.apartment_id, date: r.date, time: time5(r.time), source: r.source, note: r.note || "",
@@ -35,6 +36,7 @@ const toDb = {
     id: a.id, client_id: String(a.clientId), name: a.name, address: a.address, ical_links: a.icalLinks,
     checkout_time: a.checkoutTime, cleaning_from: a.cleaningFrom, cleaning_to: a.cleaningTo, kit: a.kit,
     auto_order: a.autoOrder, preferred_cleaner_id: a.preferredCleanerId || null, price: a.price || 0,
+    address_id: a.addressId || null, pulizie_off: !!a.pulizieOff, guida_off: !!a.guidaOff,
   }),
   cleanings: (c) => ({
     id: c.id, apartment_id: c.apartmentId, date: c.date, time: c.time, source: c.source || "", note: c.note || "",
@@ -104,6 +106,8 @@ export async function loadAll() {
 // Righe nuove: insert. Righe esistenti: update (i permessi dell'addetta consentono solo le modifiche)
 export async function insertRow(collection, row) {
   const { error } = await neon.from(TABLES[collection]).insert([toDb[collection](row)]);
+  // Riga già creata da un altro dispositivo (es. appartamento importato due volte): va bene così
+  if (error && (error.code === "23505" || /duplicate key/i.test(error.message || ""))) return null;
   return error;
 }
 export async function updateRow(collection, row) {

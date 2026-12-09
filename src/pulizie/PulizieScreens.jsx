@@ -151,9 +151,48 @@ function QrBox({ url, title, subtitle }) {
 // =====================================================================
 // LAVANDERIA: sblocco servizi per il singolo cliente
 // =====================================================================
-export function ServiziExtraCard({ client }) {
+export function ServiziExtraCard({ client, addresses = [] }) {
   const s = P.usePulizie();
   const sv = s.services[client.id] || {};
+  const [guidesOpen, setGuidesOpen] = useState(false);
+  // Le strutture già registrate per la biancheria diventano appartamenti per pulizie e guida
+  useEffect(() => {
+    if ((sv.pulizie || sv.guida) && s.loaded) P.syncFromAddresses(client.id, addresses);
+  }, [sv.pulizie, sv.guida, s.loaded, addresses.length, client.id]);
+  const apts = s.apartments.filter((a) => a.clientId === client.id);
+  const AptList = ({ service, render }) => {
+    const offKey = service === "pulizie" ? "pulizieOff" : "guidaOff";
+    const included = apts.filter((a) => !a[offKey]);
+    const excluded = apts.filter((a) => a[offKey]);
+    return (
+      <>
+        {apts.length === 0 && <p className="text-xs text-gray-500">Nessun appartamento: il cliente non ha ancora strutture registrate.</p>}
+        {included.map((a) => (
+          <div key={a.id} className="flex items-center gap-2 py-1.5 border-t border-gray-100 first:border-t-0">
+            <div className="flex-1 min-w-0">
+              <div className="text-sm font-semibold text-gray-900 truncate">{a.name}</div>
+              {a.address && <div className="text-[11px] text-gray-500 truncate">{a.address}</div>}
+            </div>
+            {render && render(a)}
+            <button onClick={() => P.setAptExcluded(a.id, service, true)} className="w-8 h-8 rounded-lg border border-gray-300 flex items-center justify-center text-gray-500 shrink-0" aria-label={`Escludi ${a.name}`}>
+              <X size={15} />
+            </button>
+          </div>
+        ))}
+        {excluded.length > 0 && (
+          <div className="mt-2 bg-gray-50 rounded-xl px-3 py-2">
+            <div className="text-[11px] font-bold text-gray-500 mb-1">Esclusi (non conteggiati)</div>
+            {excluded.map((a) => (
+              <div key={a.id} className="flex items-center justify-between py-1 text-sm">
+                <span className="text-gray-500 line-through truncate">{a.name}</span>
+                <button onClick={() => P.setAptExcluded(a.id, service, false)} className="text-xs font-semibold text-gray-700 underline shrink-0">Rimetti</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </>
+    );
+  };
   return (
     <div className="border border-gray-200 rounded-2xl p-4 mb-6">
       <div className="text-sm font-bold text-gray-900 mb-1">Servizi extra</div>
@@ -168,6 +207,20 @@ export function ServiziExtraCard({ client }) {
         </div>
         <Toggle on={!!sv.pulizie} onChange={(v) => P.setService(client.id, "pulizie", v)} />
       </div>
+      {sv.pulizie && (
+        <div className="bg-white border border-gray-100 rounded-xl px-3 py-2 mb-2">
+          <div className="text-xs font-bold text-gray-700 mb-1">Appartamenti e prezzo a pulizia</div>
+          <AptList
+            service="pulizie"
+            render={(a) => (
+              <span className="flex items-center gap-1 shrink-0">
+                <span className="text-sm text-gray-500">€</span>
+                <input type="number" min="0" step="0.5" value={a.price} onChange={(e) => P.updateApartment(a.id, { price: Number(e.target.value) || 0 })} className="w-16 border border-gray-300 rounded-lg px-2 py-1.5 text-sm text-right" aria-label={`Prezzo pulizia ${a.name}`} />
+              </span>
+            )}
+          />
+        </div>
+      )}
       <div className="flex items-center justify-between py-2 border-t border-gray-100">
         <div className="flex items-center gap-3">
           <BookOpen size={18} className="text-gray-700" />
@@ -178,22 +231,29 @@ export function ServiziExtraCard({ client }) {
         </div>
         <Toggle on={!!sv.guida} onChange={(v) => P.setService(client.id, "guida", v)} />
       </div>
-      {sv.pulizie && (
-        <div className="border-t border-gray-100 pt-3 mt-1">
-          <div className="text-xs font-bold text-gray-700 mb-2">Prezzo a pulizia per appartamento</div>
-          {s.apartments.filter((a) => a.clientId === client.id).length === 0 && (
-            <p className="text-xs text-gray-500">Il cliente non ha ancora inserito appartamenti (Pulizie → Impostazioni).</p>
+      {sv.guida && (
+        <div className="bg-white border border-gray-100 rounded-xl px-3 py-2">
+          <div className="text-xs font-bold text-gray-700 mb-1">Appartamenti con la guida</div>
+          <AptList service="guida" />
+          {apts.some((a) => !a.guidaOff) && (
+            <button onClick={() => setGuidesOpen(true)} className="w-full mt-2 border border-gray-300 rounded-lg py-2 text-sm font-semibold text-gray-800 flex items-center justify-center gap-2">
+              <Pencil size={14} /> Modifica le guide di questo cliente
+            </button>
           )}
-          {s.apartments.filter((a) => a.clientId === client.id).map((a) => (
-            <div key={a.id} className="flex items-center gap-2 py-1.5">
-              <span className="flex-1 text-sm text-gray-800 truncate">{a.name}</span>
-              <span className="text-sm text-gray-500">€</span>
-              <input type="number" min="0" step="0.5" value={a.price} onChange={(e) => P.updateApartment(a.id, { price: Number(e.target.value) || 0 })} className="w-20 border border-gray-300 rounded-lg px-2 py-1.5 text-sm text-right" />
-            </div>
-          ))}
         </div>
       )}
       <SaveBanner />
+      {guidesOpen && (
+        <div className="fixed inset-0 z-50 bg-black/30 flex justify-center">
+          <div className="w-full max-w-md bg-white h-full overflow-y-auto">
+            <div className="sticky top-0 z-10 bg-white border-b border-gray-100 px-6 py-3 flex items-center justify-between">
+              <span className="text-sm font-bold text-gray-900">Guide di {client.name}</span>
+              <button onClick={() => setGuidesOpen(false)} className="text-sm font-semibold text-gray-700 flex items-center gap-1"><X size={16} /> Chiudi</button>
+            </div>
+            <GuidaHostScreen client={client} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -564,7 +624,7 @@ export function PulizieHostScreen({ client }) {
   const [aptId, setAptId] = useState(null);
   const [adding, setAdding] = useState(false);
   const [detailId, setDetailId] = useState(null);
-  const myApts = s.apartments.filter((a) => a.clientId === client.id);
+  const myApts = s.apartments.filter((a) => a.clientId === client.id && !a.pulizieOff);
   const ids = myApts.map((a) => a.id);
   const mine = s.cleanings.filter((c) => ids.includes(c.apartmentId));
   const cleanerName = (id) => s.cleaners.find((c) => c.id === id)?.name;
@@ -899,7 +959,7 @@ function AddApartmentForm({ title, onSave, onCancel }) {
 
 export function GuidaHostScreen({ client }) {
   const s = P.usePulizie();
-  const myApts = s.apartments.filter((a) => a.clientId === client.id);
+  const myApts = s.apartments.filter((a) => a.clientId === client.id && !a.guidaOff);
   const single = myApts.length === 1;
   const [pickedId, setAptId] = useState(null);
   const [showList, setShowList] = useState(false);

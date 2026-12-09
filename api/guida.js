@@ -6,7 +6,7 @@ import { q, uuid } from "./_db.js";
 
 async function loadApartment(apt) {
   const rows = await q(
-    `select a.id, a.name, a.address, a.client_id, coalesce(s.guida, false) as guida
+    `select a.id, a.name, a.address, a.client_id, coalesce(s.guida, false) and not a.guida_off as guida
        from pz_apartments a left join pz_services s on s.client_id = a.client_id
       where a.id = $1`,
     [apt]

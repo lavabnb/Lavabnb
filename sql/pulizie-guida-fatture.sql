@@ -65,6 +65,11 @@ create table if not exists pz_apartments (
   created_at timestamptz not null default now()
 );
 create index if not exists pz_apartments_client on pz_apartments(client_id);
+-- (aggiornamento dic 2026) collegamento alle strutture della biancheria ed esclusioni per servizio
+alter table pz_apartments add column if not exists address_id text;
+alter table pz_apartments add column if not exists pulizie_off boolean not null default false;
+alter table pz_apartments add column if not exists guida_off boolean not null default false;
+create unique index if not exists pz_apartments_address on pz_apartments(client_id, address_id) where address_id is not null;
 
 create table if not exists pz_cleanings (
   id text primary key default gen_random_uuid()::text,
@@ -193,8 +198,12 @@ begin
     if tg_op = 'UPDATE' then
       new.price := old.price;
       new.client_id := old.client_id;
+      new.pulizie_off := old.pulizie_off;
+      new.guida_off := old.guida_off;
     else
       new.price := 0;
+      new.pulizie_off := false;
+      new.guida_off := false;
     end if;
   end if;
   return new;

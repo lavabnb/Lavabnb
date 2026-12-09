@@ -777,6 +777,7 @@ function ApartmentSettings({ apt, cleaners, onBack }) {
       (r.details || []).forEach((d) => {
         if (!d.ok) return lines.push(`${d.platform}: non letto (${d.error})`);
         lines.push(`${d.platform}${d.host ? ` (${d.host})` : ""}: ${d.events} eventi nel calendario`);
+        if (d.generatedAt) lines.push(`  calendario aggiornato dal portale il ${d.generatedAt}: le modifiche fatte dopo arriveranno quando il portale lo rigenera`);
         const up = d.upcoming || [];
         if (!up.length) lines.push("  nessuna prenotazione futura nel calendario");
         up.forEach((e) => lines.push(`  ${fmt(e.start)} → ${fmt(e.end)}${e.blocked ? " (data bloccata)" : ""}${e.cancelled ? " (cancellata)" : ""}`));
@@ -786,6 +787,7 @@ function ApartmentSettings({ apt, cleaners, onBack }) {
       if ((r.ignored || []).length) lines.push(`Ignorati perché c'è il channel manager: ${r.ignored.join(", ")}`);
       lines.unshift(r.created ? `${r.created} nuove pulizie create.` : "Nessuna nuova pulizia (le date trovate erano già presenti o non ce n'erano).");
       if (r.cancelled) lines.push(`${r.cancelled} pulizie annullate perché la prenotazione non c'è più.`);
+      if (r.cancelSkipped) lines.push(`Attenzione: ${r.cancelSkipped}.`);
       setSyncMsg(lines.join("\n"));
     } catch (e) {
       setSyncMsg(`Aggiornamento non riuscito: ${e.message || e}`);

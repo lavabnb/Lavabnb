@@ -13,13 +13,23 @@ async function fetchIcs(url) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 12000);
   try {
-    const r = await fetch(url, { signal: ctrl.signal, headers: { "User-Agent": "Mozilla/5.0 (compatible; LavaBNB-Calendar/1.0)", Accept: "text/calendar, text/plain, */*" } });
+    const r = await fetch(url, { signal: ctrl.signal, cache: "no-store", headers: { "User-Agent": "Mozilla/5.0 (compatible; LavaBNB-Calendar/1.0)", Accept: "text/calendar, text/plain, */*", "Cache-Control": "no-cache", Pragma: "no-cache" } });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return await r.text();
   } finally {
     clearTimeout(t);
   }
 }
+
+// Quando il portale ha generato il file (Smoobu: X-SMOOBU-GENERATED-AT, altri: DTSTAMP più recente)
+function generatedAt(text) {
+  const m = /^X-[A-Z-]*GENERATED-AT:(\d{8}T\d{6}Z?)/m.exec(text) || /^LAST-MODIFIED:(\d{8}T\d{6}Z?)/m.exec(text);
+  if (!m) return null;
+  const v = m[1];
+  const d = new Date(Date.UTC(+v.slice(0, 4), +v.slice(4, 6) - 1, +v.slice(6, 8), +v.slice(9, 11), +v.slice(11, 13), +v.slice(13, 15)));
+  return d.toLocaleString("it-IT", { timeZone: "Europe/Rome", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+const AUTO = " · annullata dal calendario";
 
 async function notify(recipient, kind, text) {
   await q(`insert into pz_notifications (id, recipient, kind, text) values ($1, $2, $3, $4)`, [uuid(), recipient, kind, text]);
@@ -58,7 +68,7 @@ async function syncApartment(apt, settings) {
       const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });
       const upcoming = parseIcs(text).filter((e) => e.end >= today).sort((a, b) => (a.start < b.start ? -1 : 1)).slice(0, 15)
         .map((e) => ({ start: e.start, end: e.end, blocked: /not available|non disponibile|blocked|bloccat/i.test(e.summary || ""), cancelled: (e.status || "").toUpperCase() === "CANCELLED" }));
-      details.push({ platform: l.platform, ok: true, events: rawEventCount(text), readable: parseIcs(text).length, checkouts: found, upcoming, host: (() => { try { return new URL(l.url).host; } catch { return ""; } })() });
+      details.push({ platform: l.platform, ok: true, events: rawEventCount(text), readable: parseIcs(text).length, checkouts: found, upcoming, generatedAt: generatedAt(text), host: (() => { try { return new URL(l.url).host; } catch { return ""; } })() });
     } catch (e) {
       errors.push(`${l.platform}: ${e.message}`);
       details.push({ platform: l.platform, ok: false, error: e.name === "AbortError" ? "il calendario non risponde" : e.message });
@@ -67,11 +77,11 @@ async function syncApartment(apt, settings) {
   const ignored = links.filter((l) => !active.includes(l)).map((l) => l.platform);
   let created = 0;
   for (const date of [...dates].sort()) {
-    const exists = await q(`select id, status, cleaner_id from pz_cleanings where apartment_id = $1 and date = $2`, [apt.id, date]);
+    const exists = await q(`select id, status, cleaner_id, source from pz_cleanings where apartment_id = $1 and date = $2`, [apt.id, date]);
     if (exists.length) {
       // Pulizia annullata in passato (es. link vecchio o sbagliato) ma la prenotazione c'è: si riattiva
       const old = exists[0];
-      if (old.status === "annullata") {
+      if (old.status === "annullata" && String(old.source || "").endsWith(AUTO)) {
         await q(`update pz_cleanings set status = $2, source = $3 where id = $1`, [old.id, old.cleaner_id ? "assegnata" : "da_assegnare", sources[date]]);
         created++;
         if (old.cleaner_id) await notify(`cleaner:${old.cleaner_id}`, "turno", `Pulizia di nuovo in programma: ${apt.name}, ${short(date)}`);
@@ -93,6 +103,7 @@ async function syncApartment(apt, settings) {
   }
   // Prenotazioni sparite (cancellate): solo se tutti i calendari sono stati letti senza errori
   let cancelled = 0;
+  const cancelSkipped = errors.length ? "un calendario non è stato letto bene, quindi per sicurezza non è stata annullata nessuna pulizia" : "";
   if (!errors.length) {
     const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });
     const future = await q(
@@ -103,12 +114,12 @@ async function syncApartment(apt, settings) {
     for (const c of future) {
       const d = String(c.date).slice(0, 10);
       if (dates.has(d)) continue;
-      await q(`update pz_cleanings set status = 'annullata' where id = $1`, [c.id]);
+      await q(`update pz_cleanings set status = 'annullata', source = left(source, 60) || $2 where id = $1`, [c.id, AUTO]);
       cancelled++;
       if (c.cleaner_id) await notify(`cleaner:${c.cleaner_id}`, "turno", `Pulizia annullata (prenotazione cancellata): ${apt.name}, ${short(d)}`);
     }
   }
-  return { created, cancelled, errors, details, ignored };
+  return { created, cancelled, errors, details, ignored, cancelSkipped };
 }
 
 export default async function handler(req, res) {
@@ -125,17 +136,17 @@ export default async function handler(req, res) {
           .catch(() => q(`select a.* from pz_apartments a join pz_services s on s.client_id = a.client_id where s.pulizie`))
       : q(`select * from pz_apartments where id = $1 and not pulizie_off`, [apartmentId])
           .catch(() => q(`select * from pz_apartments where id = $1`, [apartmentId])));
-    let created = 0, cancelled = 0, details = [], ignored = [];
+    let created = 0, cancelled = 0, details = [], ignored = [], cancelSkipped = "";
     const errors = [];
     for (const apt of apts) {
       const r = await syncApartment(apt, settings);
       created += r.created;
       cancelled += r.cancelled;
       r.errors.forEach((e) => errors.push(`${apt.name} · ${e}`));
-      if (!all) { details = r.details; ignored = r.ignored || []; }
+      if (!all) { details = r.details; ignored = r.ignored || []; cancelSkipped = r.cancelSkipped || ""; }
     }
     if (!all && !apts.length) return res.status(404).json({ error: "Appartamento non trovato: salva l'appartamento e riprova" });
-    return res.status(200).json({ ok: true, apartments: apts.length, created, cancelled, errors, details, ignored });
+    return res.status(200).json({ ok: true, apartments: apts.length, created, cancelled, errors, details, ignored, cancelSkipped });
   } catch (e) {
     console.error("api/ical-sync", e);
     return res.status(500).json({ error: e.message || "Errore del server" });

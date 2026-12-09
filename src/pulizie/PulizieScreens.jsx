@@ -765,7 +765,17 @@ function ApartmentSettings({ apt, cleaners, onBack }) {
   const doSync = async () => {
     setSyncMsg("Leggo i calendari…");
     const r = await P.syncIcal(apt.id);
-    setSyncMsg(r && r.ok ? (r.created ? `Calendari aggiornati: ${r.created} nuove pulizie.` : "Calendari aggiornati: nessuna nuova pulizia.") : `Aggiornamento non riuscito: ${(r && r.error) || "riprova"}`);
+    if (!r || !r.ok) return setSyncMsg(`Aggiornamento non riuscito: ${(r && r.error) || "riprova"}`);
+    const fmt = (d) => d.split("-").reverse().slice(0, 2).join("/");
+    const lines = (r.details || []).map((d) =>
+      d.ok
+        ? `${d.platform}: ${d.events} eventi letti · ${d.checkouts.length ? `check-out nei prossimi 4 mesi: ${d.checkouts.map(fmt).join(", ")}` : "nessun check-out nei prossimi 4 mesi"}`
+        : `${d.platform}: non letto (${d.error})`
+    );
+    if ((r.ignored || []).length) lines.push(`Ignorati perché c'è il channel manager: ${r.ignored.join(", ")}`);
+    lines.unshift(r.created ? `${r.created} nuove pulizie create.` : "Nessuna nuova pulizia (le date trovate erano già presenti o non ce n'erano).");
+    if (r.cancelled) lines.push(`${r.cancelled} pulizie annullate perché la prenotazione non c'è più.`);
+    setSyncMsg(lines.join("\n"));
   };
   const up = (f) => P.updateApartment(apt.id, f);
   const platformOf = (url) => {
@@ -816,7 +826,7 @@ function ApartmentSettings({ apt, cleaners, onBack }) {
           </button>
         </div>
         <button onClick={doSync} className="text-xs font-semibold text-gray-600 mt-3 flex items-center gap-1"><RefreshCw size={12} /> Aggiorna ora</button>
-        {syncMsg && <p className="text-xs text-gray-700 mt-2">{syncMsg}</p>}
+        {syncMsg && <p className="text-xs text-gray-700 mt-2 whitespace-pre-line bg-gray-50 rounded-lg px-3 py-2">{syncMsg}</p>}
       </div>
       <div className="border border-gray-200 rounded-2xl p-4 mb-4 space-y-3">
         <div className="text-sm font-bold text-gray-900">Dopo ogni check-out</div>

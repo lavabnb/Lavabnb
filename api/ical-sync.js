@@ -105,9 +105,12 @@ export default async function handler(req, res) {
     if (!all && !apartmentId) return res.status(401).json({ error: "Chiave mancante o non valida" });
 
     const settings = ((await q(`select data from pz_settings where id = 1`))[0] || {}).data || {};
-    const apts = all
-      ? await q(`select a.* from pz_apartments a join pz_services s on s.client_id = a.client_id where s.pulizie and not a.pulizie_off`)
-      : await q(`select * from pz_apartments where id = $1 and not pulizie_off`, [apartmentId]);
+    // Se il database non ha ancora la colonna pulizie_off (file SQL non rieseguito) si usano tutti gli appartamenti
+    const apts = await (all
+      ? q(`select a.* from pz_apartments a join pz_services s on s.client_id = a.client_id where s.pulizie and not a.pulizie_off`)
+          .catch(() => q(`select a.* from pz_apartments a join pz_services s on s.client_id = a.client_id where s.pulizie`))
+      : q(`select * from pz_apartments where id = $1 and not pulizie_off`, [apartmentId])
+          .catch(() => q(`select * from pz_apartments where id = $1`, [apartmentId])));
     let created = 0, cancelled = 0, details = [], ignored = [];
     const errors = [];
     for (const apt of apts) {

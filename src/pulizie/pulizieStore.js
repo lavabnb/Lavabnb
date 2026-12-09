@@ -269,7 +269,10 @@ export async function loadFromDb() {
     emit();
     return res;
   }
-  state = { ...emptyState(), ...res.data, settings: { ...emptyState().settings, ...res.data.settings }, me: res.who, loaded: true };
+  state = {
+    ...emptyState(), ...res.data, settings: { ...emptyState().settings, ...res.data.settings }, me: res.who, loaded: true,
+    needsSqlUpdate: !res.schemaV2,
+  };
   emit();
   persistOn = true;
   return res;
@@ -474,7 +477,7 @@ export function syncFromAddresses(clientId, addresses) {
   const missing = (addresses || []).filter(
     (a) => !state.apartments.some((x) => x.clientId === clientId && String(x.addressId) === String(a.id))
   );
-  if (!missing.length || !state.loaded) return;
+  if (!missing.length || !state.loaded || state.needsSqlUpdate) return;
   update((s) => ({
     ...s,
     apartments: [

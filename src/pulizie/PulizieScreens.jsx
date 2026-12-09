@@ -166,7 +166,12 @@ export function ServiziExtraCard({ client, addresses = [] }) {
     const excluded = apts.filter((a) => a[offKey]);
     return (
       <>
-        {apts.length === 0 && <p className="text-xs text-gray-500">Nessun appartamento: il cliente non ha ancora strutture registrate.</p>}
+        {s.needsSqlUpdate && (
+          <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2 mb-1">
+            Per importare le strutture della biancheria e usare la X riesegui su Neon il file aggiornato <b>sql/pulizie-guida-fatture.sql</b>.
+          </p>
+        )}
+        {apts.length === 0 && !s.needsSqlUpdate && <p className="text-xs text-gray-500">Nessun appartamento: il cliente non ha ancora strutture registrate.</p>}
         {included.map((a) => (
           <div key={a.id} className="flex items-center gap-2 py-1.5 border-t border-gray-100 first:border-t-0">
             <div className="flex-1 min-w-0">
@@ -174,7 +179,7 @@ export function ServiziExtraCard({ client, addresses = [] }) {
               {a.address && <div className="text-[11px] text-gray-500 truncate">{a.address}</div>}
             </div>
             {render && render(a)}
-            <button onClick={() => P.setAptExcluded(a.id, service, true)} className="w-8 h-8 rounded-lg border border-gray-300 flex items-center justify-center text-gray-500 shrink-0" aria-label={`Escludi ${a.name}`}>
+            <button onClick={() => P.setAptExcluded(a.id, service, true)} disabled={s.needsSqlUpdate} className="disabled:opacity-30 w-8 h-8 rounded-lg border border-gray-300 flex items-center justify-center text-gray-500 shrink-0" aria-label={`Escludi ${a.name}`}>
               <X size={15} />
             </button>
           </div>

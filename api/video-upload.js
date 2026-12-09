@@ -11,11 +11,15 @@ export default async function handler(req, res) {
       request: req,
       onBeforeGenerateToken: async (pathname, clientPayload) => {
         const p = JSON.parse(clientPayload || "{}");
-        const apt = (await q(
+        const apt = (await (q(
           `select a.id, a.client_id, coalesce(s.guida, false) and not a.guida_off as guida
              from pz_apartments a left join pz_services s on s.client_id = a.client_id where a.id = $1`,
           [String(p.apartmentId || "")]
-        ))[0];
+        ).catch(() => q(
+          `select a.id, a.client_id, coalesce(s.guida, false) as guida
+             from pz_apartments a left join pz_services s on s.client_id = a.client_id where a.id = $1`,
+          [String(p.apartmentId || "")]
+        ))))[0];
         if (!apt || !apt.guida) throw new Error("Guida non attiva per questo appartamento");
         const settings = ((await q(`select data from pz_settings where id = 1`))[0] || {}).data || {};
         const max = settings.videoMaxPerClient ?? 2;

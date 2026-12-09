@@ -2,6 +2,9 @@
 // Le tabelle sono create da sql/pulizie-guida-fatture.sql (prefisso pz_).
 import { neon } from "../neonClient";
 
+// Il database ha le colonne dell'aggiornamento di dicembre (strutture importate ed esclusioni)?
+let schemaV2 = false;
+export const hasSchemaV2 = () => schemaV2;
 const num = (v) => (v != null && v !== "" && !isNaN(Number(v)) ? Number(v) : v);
 const time5 = (t) => (t ? String(t).slice(0, 5) : t);
 
@@ -36,7 +39,7 @@ const toDb = {
     id: a.id, client_id: String(a.clientId), name: a.name, address: a.address, ical_links: a.icalLinks,
     checkout_time: a.checkoutTime, cleaning_from: a.cleaningFrom, cleaning_to: a.cleaningTo, kit: a.kit,
     auto_order: a.autoOrder, preferred_cleaner_id: a.preferredCleanerId || null, price: a.price || 0,
-    address_id: a.addressId || null, pulizie_off: !!a.pulizieOff, guida_off: !!a.guidaOff,
+    ...(schemaV2 ? { address_id: a.addressId || null, pulizie_off: !!a.pulizieOff, guida_off: !!a.guidaOff } : {}),
   }),
   cleanings: (c) => ({
     id: c.id, apartment_id: c.apartmentId, date: c.date, time: c.time, source: c.source || "", note: c.note || "",
@@ -73,6 +76,8 @@ export async function loadAll() {
     sel("pz_guides"),
     neon.from("pz_requests").select("*").order("created_at", { ascending: false }),
   ]);
+  const probe = await neon.from("pz_apartments").select("address_id").limit(1);
+  schemaV2 = !probe.error;
   const firstError = [who, settings, services, cleaners, apartments, cleanings].find((r) => r.error);
   if (firstError) {
     const msg = firstError.error.message || "";
@@ -85,6 +90,7 @@ export async function loadAll() {
   (guides.data || []).forEach((r) => { gd[r.apartment_id] = r.data || {}; });
   return {
     ok: true,
+    schemaV2,
     who: who.data || { role: null },
     data: {
       settings: (settings.data && settings.data[0] && settings.data[0].data) || {},

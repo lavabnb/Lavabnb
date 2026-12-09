@@ -769,18 +769,27 @@ function ApartmentSettings({ apt, cleaners, onBack }) {
   const [syncMsg, setSyncMsg] = useState("");
   const doSync = async () => {
     setSyncMsg("Leggo i calendari…");
-    const r = await P.syncIcal(apt.id);
-    if (!r || !r.ok) return setSyncMsg(`Aggiornamento non riuscito: ${(r && r.error) || "riprova"}`);
-    const fmt = (d) => d.split("-").reverse().slice(0, 2).join("/");
-    const lines = (r.details || []).map((d) =>
-      d.ok
-        ? `${d.platform}: ${d.events} eventi letti · ${d.checkouts.length ? `check-out nei prossimi 4 mesi: ${d.checkouts.map(fmt).join(", ")}` : "nessun check-out nei prossimi 4 mesi"}`
-        : `${d.platform}: non letto (${d.error})`
-    );
-    if ((r.ignored || []).length) lines.push(`Ignorati perché c'è il channel manager: ${r.ignored.join(", ")}`);
-    lines.unshift(r.created ? `${r.created} nuove pulizie create.` : "Nessuna nuova pulizia (le date trovate erano già presenti o non ce n'erano).");
-    if (r.cancelled) lines.push(`${r.cancelled} pulizie annullate perché la prenotazione non c'è più.`);
-    setSyncMsg(lines.join("\n"));
+    try {
+      const r = await P.syncIcal(apt.id);
+      if (!r || !r.ok) return setSyncMsg(`Aggiornamento non riuscito: ${(r && r.error) || "riprova"}`);
+      const fmt = (d) => String(d || "").split("-").reverse().slice(0, 2).join("/");
+      const lines = [];
+      (r.details || []).forEach((d) => {
+        if (!d.ok) return lines.push(`${d.platform}: non letto (${d.error})`);
+        lines.push(`${d.platform}${d.host ? ` (${d.host})` : ""}: ${d.events} eventi nel calendario`);
+        const up = d.upcoming || [];
+        if (!up.length) lines.push("  nessuna prenotazione futura nel calendario");
+        up.forEach((e) => lines.push(`  ${fmt(e.start)} → ${fmt(e.end)}${e.blocked ? " (data bloccata)" : ""}${e.cancelled ? " (cancellata)" : ""}`));
+        lines.push((d.checkouts || []).length ? `  check-out usati per le pulizie: ${d.checkouts.map(fmt).join(", ")}` : "  nessun check-out nei prossimi 4 mesi");
+      });
+      if (!(r.details || []).length) lines.push("Nessun link iCal salvato su questo appartamento.");
+      if ((r.ignored || []).length) lines.push(`Ignorati perché c'è il channel manager: ${r.ignored.join(", ")}`);
+      lines.unshift(r.created ? `${r.created} nuove pulizie create.` : "Nessuna nuova pulizia (le date trovate erano già presenti o non ce n'erano).");
+      if (r.cancelled) lines.push(`${r.cancelled} pulizie annullate perché la prenotazione non c'è più.`);
+      setSyncMsg(lines.join("\n"));
+    } catch (e) {
+      setSyncMsg(`Aggiornamento non riuscito: ${e.message || e}`);
+    }
   };
   const up = (f) => P.updateApartment(apt.id, f);
   const platformOf = (url) => {

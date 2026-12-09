@@ -19,12 +19,21 @@ function toDate(value) {
 // Eventi che sono solo date bloccate dall'host, non prenotazioni
 const BLOCKED = /not available|non disponibile|blocked|bloccat/i;
 
+function addDays(iso, n) {
+  const d = new Date(iso + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+// Numero di eventi presenti nel file, anche quelli senza date leggibili
+export const rawEventCount = (text) => (text.match(/BEGIN:VEVENT/g) || []).length;
+
 export function parseIcs(text) {
   const events = [];
   let cur = null;
   for (const line of unfold(text).split("\n")) {
     if (line.startsWith("BEGIN:VEVENT")) cur = {};
     else if (line.startsWith("END:VEVENT")) {
+      if (cur && !cur.end && cur.start) cur.end = addDays(cur.start, cur.days || 1);
       if (cur && cur.end) events.push(cur);
       cur = null;
     } else if (cur) {
@@ -35,6 +44,7 @@ export function parseIcs(text) {
       if (key === "DTSTART") cur.start = toDate(val);
       else if (key === "DTEND") cur.end = toDate(val);
       else if (key === "SUMMARY") cur.summary = val;
+      else if (key === "DURATION") { const d = /P(\d+)D/.exec(val); if (d) cur.days = +d[1]; }
       else if (key === "STATUS") cur.status = val;
     }
   }

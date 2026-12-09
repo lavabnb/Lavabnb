@@ -4,7 +4,7 @@
 // Se un appartamento ha un channel manager collegato, si usa solo quello.
 // Se una prenotazione sparisce dai calendari, la pulizia futura viene annullata e l'addetta avvisata.
 import { q, uuid } from "./_db.js";
-import { checkoutDates, parseIcs } from "./_ical.js";
+import { checkoutDates, parseIcs, rawEventCount } from "./_ical.js";
 
 const isCM = (l) => String(l.platform || "").startsWith("Channel manager");
 const short = (d) => d.split("-").reverse().slice(0, 2).join("/");
@@ -54,7 +54,11 @@ async function syncApartment(apt, settings) {
       const src = String(l.platform || "iCal").replace("Channel manager (", "").replace(")", "");
       const found = checkoutDates(text, l.url);
       found.forEach((d) => { dates.add(d); sources[d] = sources[d] || src; });
-      details.push({ platform: l.platform, ok: true, events: parseIcs(text).length, checkouts: found });
+      // Per la diagnosi: le prenotazioni future presenti nel calendario (solo date, niente nomi)
+      const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });
+      const upcoming = parseIcs(text).filter((e) => e.end >= today).sort((a, b) => (a.start < b.start ? -1 : 1)).slice(0, 15)
+        .map((e) => ({ start: e.start, end: e.end, blocked: /not available|non disponibile|blocked|bloccat/i.test(e.summary || ""), cancelled: (e.status || "").toUpperCase() === "CANCELLED" }));
+      details.push({ platform: l.platform, ok: true, events: rawEventCount(text), readable: parseIcs(text).length, checkouts: found, upcoming, host: (() => { try { return new URL(l.url).host; } catch { return ""; } })() });
     } catch (e) {
       errors.push(`${l.platform}: ${e.message}`);
       details.push({ platform: l.platform, ok: false, error: e.name === "AbortError" ? "il calendario non risponde" : e.message });

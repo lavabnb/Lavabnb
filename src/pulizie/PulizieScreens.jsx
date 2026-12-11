@@ -475,7 +475,7 @@ function AdminCleaningDetail({ cleaning: c, clients, onBack }) {
   const candidates = s.cleaners.filter((cl) => cl.id !== c.cleanerId && !helpers.some((h) => h.cleanerId === cl.id));
   return (
     <div className="px-6 pt-5 pb-8">
-      <Header title={apt.name} subtitle={`${client?.name || ""} · ${dayLabel(c.date)} · ${c.time} · da ${c.source}`} onBack={onBack} right={<Badge kind={c.status} />} />
+      <Header title={apt.name} subtitle={`${client?.name || ""} · ${dayLabel(c.date)} · ${c.time} · da ${c.source}${c.guests ? ` · ${c.guests} ospiti` : ""}`} onBack={onBack} right={<Badge kind={c.status} />} />
       {c.note && <div className="border border-amber-200 bg-amber-50 rounded-2xl p-3 mb-3 text-sm text-amber-800"><b>Nota dell'host:</b> {c.note}</div>}
       {c.status !== "fatta" && c.status !== "annullata" && <CancelCleaning cleaning={c} onDone={onBack} />}
 
@@ -693,7 +693,7 @@ function CleaningDetail({ cleaning: c, onBack }) {
   const kind = badgeKind(c);
   return (
     <div className="px-6 pt-5 pb-8">
-      <Header title={apt.name} subtitle={`${dayLabel(c.date)} · ${c.time} · da ${c.source}`} onBack={onBack} right={<Badge kind={kind} />} />
+      <Header title={apt.name} subtitle={`${dayLabel(c.date)} · ${c.time} · da ${c.source}${c.guests ? ` · ${c.guests} ospiti` : ""}`} onBack={onBack} right={<Badge kind={kind} />} />
       <div className="border border-gray-200 rounded-2xl p-4 mb-3 flex items-center gap-3">
         {cleaner ? <Avatar name={cleaner.name} /> : <div className="w-10 h-10 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center"><User size={18} /></div>}
         <div className="flex-1">
@@ -780,7 +780,7 @@ function ApartmentSettings({ apt, cleaners, onBack }) {
         if (d.generatedAt) lines.push(`  calendario aggiornato dal portale il ${d.generatedAt}: le modifiche fatte dopo arriveranno quando il portale lo rigenera`);
         const up = d.upcoming || [];
         if (!up.length) lines.push("  nessuna prenotazione futura nel calendario");
-        up.forEach((e) => lines.push(`  ${fmt(e.start)} → ${fmt(e.end)}${e.blocked ? " (data bloccata)" : ""}${e.cancelled ? " (cancellata)" : ""}`));
+        up.forEach((e) => lines.push(`  ${fmt(e.start)} → ${fmt(e.end)}${e.guests ? ` · ${e.guests} ospiti` : " · ospiti non indicati"}${e.blocked ? " (data bloccata)" : ""}${e.cancelled ? " (cancellata)" : ""}`));
         lines.push((d.checkouts || []).length ? `  check-out usati per le pulizie: ${d.checkouts.map(fmt).join(", ")}` : "  nessun check-out nei prossimi 4 mesi");
       });
       if (!(r.details || []).length) lines.push("Nessun link iCal salvato su questo appartamento.");
@@ -1459,7 +1459,7 @@ export function AddettaView({ cleanerId, onLogout }) {
     const all = done === s.checklist.length;
     content = (
       <div className="px-6 pt-5 pb-8">
-        <Header title={a.name} subtitle={`${dayLabel(open.date)} · ${a.cleaningFrom}–${a.cleaningTo}`} onBack={() => setOpenId(null)} />
+        <Header title={a.name} subtitle={`${dayLabel(open.date)} · ${a.cleaningFrom}–${a.cleaningTo}${open.guests ? ` · ${open.guests} ospiti` : ""}`} onBack={() => setOpenId(null)} />
         <a href={`https://maps.google.com/?q=${encodeURIComponent(a.address)}`} target="_blank" rel="noreferrer" className="border border-gray-200 rounded-2xl p-4 mb-3 flex items-center gap-3">
           <MapPin size={18} className="text-gray-700" />
           <div className="flex-1 text-sm text-gray-800">{a.address}</div>
@@ -1766,6 +1766,7 @@ function TurniCalendar({ cleanings: allCleanings, apt, onOpen, variant = "addett
                 <div className="flex-1 min-w-0 border-l border-gray-200 pl-3">
                   <div className={`font-bold ${done ? "text-gray-400" : "text-gray-900"}`}>{a.name}</div>
                   <div className="text-xs text-gray-500 truncate">{a.address}</div>
+                  {c.guests ? <div className="text-xs text-gray-700 mt-0.5 font-semibold">{c.guests} ospiti</div> : null}
                   {variant === "gestione" && !done && (
                     c.cleanerId ? (
                       <div className="text-xs text-gray-700 mt-1 flex items-center gap-1"><User size={12} /> {cleanerName(c.cleanerId)}{(c.helpers || []).length ? ` + ${c.helpers.length} aiuto` : ""}</div>

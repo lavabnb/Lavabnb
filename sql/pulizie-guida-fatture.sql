@@ -90,6 +90,8 @@ create table if not exists pz_cleanings (
   unique (apartment_id, date)
 );
 create index if not exists pz_cleanings_date on pz_cleanings(date);
+-- (aggiornamento dic 2026) numero ospiti letto dal calendario del channel manager
+alter table pz_cleanings add column if not exists guests int;
 
 -- Appartamenti in cui l'addetta collegata ha almeno una pulizia (per leggerne nome e indirizzo)
 create or replace function pz_my_cleaner_apartment_ids() returns setof text

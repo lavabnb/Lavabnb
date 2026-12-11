@@ -21,6 +21,7 @@ const fromDb = {
     id: r.id, apartmentId: r.apartment_id, date: r.date, time: time5(r.time), source: r.source, note: r.note || "",
     cleanerId: r.cleaner_id, assignedBy: r.assigned_by, helpers: r.helpers || [], status: r.status,
     checklist: r.checklist || {}, startedAt: r.started_at, endedAt: r.ended_at, durationMin: r.duration_min,
+    guests: r.guests || null,
   }),
   reviews: (r) => ({
     id: r.id, clientId: num(r.client_id), clientName: r.client_name, cleanerId: r.cleaner_id, date: r.date, rating: r.rating,

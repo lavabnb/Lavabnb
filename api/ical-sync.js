@@ -4,7 +4,7 @@
 // Se un appartamento ha un channel manager collegato, si usa solo quello.
 // Se una prenotazione sparisce dai calendari, la pulizia futura viene annullata e l'addetta avvisata.
 import { q, uuid } from "./_db.js";
-import { checkoutDates, parseIcs, rawEventCount } from "./_ical.js";
+import { checkoutDates, checkoutGuests, parseIcs, rawEventCount } from "./_ical.js";
 
 const isCM = (l) => String(l.platform || "").startsWith("Channel manager");
 const short = (d) => d.split("-").reverse().slice(0, 2).join("/");
@@ -31,6 +31,13 @@ function generatedAt(text) {
 }
 const AUTO = " · annullata dal calendario";
 
+// Numero ospiti sulla pulizia: se il database non ha ancora la colonna "guests" (SQL non rieseguito) si salta
+let guestsColumn = true;
+async function setGuests(id, g) {
+  if (!g || !guestsColumn) return;
+  await q(`update pz_cleanings set guests = $2 where id = $1 and guests is distinct from $2`, [id, g]).catch(() => { guestsColumn = false; });
+}
+
 async function notify(recipient, kind, text) {
   await q(`insert into pz_notifications (id, recipient, kind, text) values ($1, $2, $3, $4)`, [uuid(), recipient, kind, text]);
 }
@@ -53,6 +60,7 @@ async function syncApartment(apt, settings) {
   if (!active.length) return { created: 0, cancelled: 0, errors: [], details: [] };
   const dates = new Set();
   const sources = {};
+  const guests = {};
   const errors = [];
   const details = [];
   for (const l of active) {
@@ -64,10 +72,11 @@ async function syncApartment(apt, settings) {
       const src = String(l.platform || "iCal").replace("Channel manager (", "").replace(")", "");
       const found = checkoutDates(text, l.url);
       found.forEach((d) => { dates.add(d); sources[d] = sources[d] || src; });
+      Object.entries(checkoutGuests(text, l.url)).forEach(([d, g]) => { guests[d] = guests[d] || g; });
       // Per la diagnosi: le prenotazioni future presenti nel calendario (solo date, niente nomi)
       const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });
       const upcoming = parseIcs(text).filter((e) => e.end >= today).sort((a, b) => (a.start < b.start ? -1 : 1)).slice(0, 15)
-        .map((e) => ({ start: e.start, end: e.end, blocked: /not available|non disponibile|blocked|bloccat/i.test(e.summary || ""), cancelled: (e.status || "").toUpperCase() === "CANCELLED" }));
+        .map((e) => ({ start: e.start, end: e.end, blocked: /not available|non disponibile|blocked|bloccat/i.test(e.summary || ""), guests: e.guests || null, cancelled: (e.status || "").toUpperCase() === "CANCELLED" }));
       details.push({ platform: l.platform, ok: true, events: rawEventCount(text), readable: parseIcs(text).length, checkouts: found, upcoming, generatedAt: generatedAt(text), host: (() => { try { return new URL(l.url).host; } catch { return ""; } })() });
     } catch (e) {
       errors.push(`${l.platform}: ${e.message}`);
@@ -81,6 +90,7 @@ async function syncApartment(apt, settings) {
     if (exists.length) {
       // Pulizia annullata in passato (es. link vecchio o sbagliato) ma la prenotazione c'è: si riattiva
       const old = exists[0];
+      await setGuests(old.id, guests[date]);
       if (old.status === "annullata" && String(old.source || "").endsWith(AUTO)) {
         await q(`update pz_cleanings set status = $2, source = $3 where id = $1`, [old.id, old.cleaner_id ? "assegnata" : "da_assegnare", sources[date]]);
         created++;
@@ -98,6 +108,7 @@ async function syncApartment(apt, settings) {
     );
     if (!ins.length) continue;
     created++;
+    await setGuests(ins[0].id, guests[date]);
     if (cleanerId) await notify(`cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${short(date)}`);
     else await notify("admin", "assegnare", `Pulizia da assegnare: ${apt.name}, ${short(date)}`);
   }

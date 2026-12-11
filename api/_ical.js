@@ -24,6 +24,17 @@ function addDays(iso, n) {
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
 }
+// Numero ospiti dalla descrizione (Smoobu e altri channel manager): "Adults: 2", "Children: 1", "Ospiti: 3"...
+const num = (re, t) => { const m = re.exec(t); return m ? +m[1] : null; };
+export function guestsOf(e) {
+  const t = `${e.description || ""}\n${e.summary || ""}`;
+  const total = num(/(?:^|\n|\s)(?:guests?|ospiti|persons?|persone|personen|g(?:ä|ae)ste|pax|number of guests|n\.? ?ospiti)\s*[:=]\s*(\d{1,2})\b/i, t);
+  const adults = num(/(?:adults?|adulti|erwachsene)\s*[:=]\s*(\d{1,2})\b/i, t);
+  const kids = num(/(?:children|child|kids|bambini|kinder)\s*[:=]\s*(\d{1,2})\b/i, t);
+  if (total != null && total > 0) return total;
+  if (adults != null || kids != null) return (adults || 0) + (kids || 0) || null;
+  return null;
+}
 // Numero di eventi presenti nel file, anche quelli senza date leggibili
 export const rawEventCount = (text) => (text.match(/BEGIN:VEVENT/g) || []).length;
 
@@ -34,7 +45,7 @@ export function parseIcs(text) {
     if (line.startsWith("BEGIN:VEVENT")) cur = {};
     else if (line.startsWith("END:VEVENT")) {
       if (cur && !cur.end && cur.start) cur.end = addDays(cur.start, cur.days || 1);
-      if (cur && cur.end) events.push(cur);
+      if (cur && cur.end) { cur.guests = guestsOf(cur); events.push(cur); }
       cur = null;
     } else if (cur) {
       const i = line.indexOf(":");
@@ -44,6 +55,7 @@ export function parseIcs(text) {
       if (key === "DTSTART") cur.start = toDate(val);
       else if (key === "DTEND") cur.end = toDate(val);
       else if (key === "SUMMARY") cur.summary = val;
+      else if (key === "DESCRIPTION") cur.description = val.replace(/\\n/gi, "\n").replace(/\\,/g, ",").replace(/\\;/g, ";");
       else if (key === "DURATION") { const d = /P(\d+)D/.exec(val); if (d) cur.days = +d[1]; }
       else if (key === "STATUS") cur.status = val;
     }
@@ -54,6 +66,13 @@ export function parseIcs(text) {
 // Date di check-out delle prenotazioni tra oggi e i prossimi "days" giorni.
 // Airbnb esporta le date bloccate come "Airbnb (Not available)": quelle si saltano.
 // Booking esporta tutto come "CLOSED - Not available": lì non si possono distinguere, quindi si tengono.
+// Come checkoutDates ma con il numero ospiti per ogni data di check-out
+export function checkoutGuests(text, url = "", days = 120) {
+  const ok = new Set(checkoutDates(text, url, days));
+  const out = {};
+  parseIcs(text).forEach((e) => { if (ok.has(e.end) && e.guests && (e.status || "").toUpperCase() !== "CANCELLED") out[e.end] = e.guests; });
+  return out;
+}
 export function checkoutDates(text, url = "", days = 120) {
   const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });
   const limit = new Date(Date.now() + days * 864e5).toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });

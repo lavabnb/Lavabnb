@@ -33,9 +33,9 @@ const fromDb = {
   }),
   hourAdjustments: (r) => ({ id: r.id, cleanerId: r.cleaner_id, date: r.date, minutes: r.minutes, note: r.note }),
   payslips: (r) => ({ id: r.id, cleanerId: r.cleaner_id, month: r.month, fileName: r.file_name, mime: r.mime }),
-  notifications: (r) => ({ id: r.id, to: r.recipient, kind: r.kind, text: r.text, read: r.read, date: r.created_at }),
+  notifications: (r) => ({ id: r.id, to: r.recipient, kind: r.kind, text: r.text, ref: r.ref || "", read: r.read, date: r.created_at }),
   requests: (r) => ({ id: r.id, apartmentId: r.apartment_id, type: r.type, text: r.text, status: r.status, createdAt: r.created_at }),
-  kitEvents: (r) => ({ id: r.id, apartmentId: r.apartment_id, kind: r.kind, qty: r.qty, by: r.by_name || "", note: r.note || "", at: r.created_at }),
+  kitEvents: (r) => ({ id: r.id, apartmentId: r.apartment_id, kind: r.kind, items: r.items || {}, due: r.due, status: r.status || "", by: r.by_name || "", note: r.note || "", at: r.created_at }),
 };
 
 // ---------- Da app a database ----------
@@ -59,9 +59,9 @@ const toDb = {
     guests: r.guests || "", note: r.note || "", covered: r.covered || 0, bonus: r.bonus || 0, bonus_paid: !!r.bonusPaid,
   }),
   hourAdjustments: (h) => ({ id: h.id, cleaner_id: h.cleanerId, date: h.date, minutes: h.minutes, note: h.note || "" }),
-  notifications: (n) => ({ id: n.id, recipient: n.to, kind: n.kind, text: n.text, read: !!n.read }),
+  notifications: (n) => ({ id: n.id, recipient: n.to, kind: n.kind, text: n.text, read: !!n.read, ...(schemaV3 ? { ref: n.ref || "" } : {}) }),
   requests: (r) => ({ id: r.id, apartment_id: r.apartmentId, type: r.type, text: r.text, status: r.status }),
-  kitEvents: (k) => ({ id: k.id, apartment_id: k.apartmentId, kind: k.kind, qty: k.qty, by_name: k.by || "", note: k.note || "", created_at: k.at }),
+  kitEvents: (k) => ({ id: k.id, apartment_id: k.apartmentId, kind: k.kind, items: k.items || {}, due: k.due || null, status: k.status || "", by_name: k.by || "", note: k.note || "", created_at: k.at }),
 };
 export const TABLES = {
   cleaners: "pz_cleaners", apartments: "pz_apartments", cleanings: "pz_cleanings", reviews: "pz_reviews",
@@ -89,7 +89,7 @@ export async function loadAll() {
   const [probe, probe3a, probe3b, kits] = await Promise.all([
     neon.from("pz_apartments").select("address_id").limit(1),
     neon.from("pz_apartments").select("info").limit(1),
-    neon.from("pz_cleanings").select("report, guests").limit(1),
+    neon.from("pz_cleanings").select("report, guests").limit(1).then((r) => (r.error ? r : neon.from("pz_services").select("kit").limit(1))).then((r) => (r.error ? r : neon.from("pz_notifications").select("ref").limit(1))),
     neon.from("pz_kit_events").select("*").order("created_at"),
   ]);
   schemaV2 = !probe.error;
@@ -101,7 +101,7 @@ export async function loadAll() {
     return { ok: false, setupNeeded: missing, error: msg };
   }
   const svc = {};
-  (services.data || []).forEach((r) => { svc[r.client_id] = { pulizie: r.pulizie, guida: r.guida }; });
+  (services.data || []).forEach((r) => { svc[r.client_id] = { pulizie: r.pulizie, guida: r.guida, kit: r.kit && Object.keys(r.kit).length ? r.kit : null }; });
   const gd = {};
   (guides.data || []).forEach((r) => { gd[r.apartment_id] = r.data || {}; });
   return {
@@ -161,7 +161,7 @@ export async function deleteRows(collection, ids) {
   return error;
 }
 export async function saveService(clientId, v) {
-  const { error } = await neon.from("pz_services").upsert([{ client_id: String(clientId), pulizie: !!v.pulizie, guida: !!v.guida }], { onConflict: "client_id" });
+  const { error } = await neon.from("pz_services").upsert([{ client_id: String(clientId), pulizie: !!v.pulizie, guida: !!v.guida, ...(schemaV3 ? { kit: v.kit || {} } : {}) }], { onConflict: "client_id" });
   return error;
 }
 export async function saveSettings(settings) {

@@ -156,28 +156,43 @@ function QrBox({ url, title, subtitle }) {
 // =====================================================================
 // Ospiti, kit, posizione, resoconto dell'addetta (usati in tutte le interfacce)
 // =====================================================================
-function guestsKitsText(c) {
-  const k = P.kitsUsed(c);
-  if (!c.guests && k == null) return "Ospiti non indicati";
-  return [c.guests ? `${c.guests} ospiti` : "", k != null ? `${k} kit${c.guests && c.guests % 2 && !(c.report || {}).kits ? " (pari in eccesso)" : ""}` : ""].filter(Boolean).join(" · ");
+const nameOf = (kit, id) => (kit?.comp?.[id]?.name) || `Capo ${id}`;
+// Riga breve per i calendari: ospiti e letti da preparare
+function guestsKitsText(c, apt, kit) {
+  const r = c.report || {};
+  const b = r.beds || P.bedsFor(c.guests, P.bedsOf(apt), kit ? kit.oddExtra : true);
+  if (!c.guests && !r.beds) return "Ospiti non indicati";
+  const letti = b ? [b.d ? `${b.d} matr.` : "", b.s ? `${b.s} sing.` : ""].filter(Boolean).join(" + ") : "";
+  return [c.guests ? `${c.guests} ospiti` : "", letti ? `letti: ${letti}` : ""].filter(Boolean).join(" · ");
 }
-function GuestsKitsBox({ c, apt }) {
-  const k = P.kitsUsed(c);
+// Ospiti, letti da preparare e pezzi di biancheria (scheda pulizia, in tutte le interfacce)
+function BedsBox({ c, apt }) {
+  const s = P.usePulizie();
+  const kit = P.kitOf(s, apt.clientId);
+  const beds = P.bedsOf(apt);
+  const r = c.report || {};
+  const b = r.beds || P.bedsFor(c.guests, beds, kit ? kit.oddExtra : true);
+  const pieces = P.piecesFor(c, apt, kit);
   return (
     <div className="border border-gray-200 rounded-2xl p-4 mb-3">
       <div className="flex items-center gap-4">
-        <div className="flex-1">
-          <div className="text-[11px] text-gray-500">Ospiti</div>
-          <div className="text-xl font-bold text-gray-900">{c.guests || "—"}</div>
-        </div>
-        <div className="flex-1">
-          <div className="text-[11px] text-gray-500">Kit biancheria</div>
-          <div className="text-xl font-bold text-gray-900">{k ?? "—"}</div>
+        <div className="flex-1"><div className="text-[11px] text-gray-500">Ospiti</div><div className="text-xl font-bold text-gray-900">{c.guests || "—"}</div></div>
+        <div className="flex-[2]">
+          <div className="text-[11px] text-gray-500">{c.status === "fatta" && r.beds ? "Letti preparati" : "Letti da preparare"}</div>
+          <div className="text-base font-bold text-gray-900">{b ? [b.d ? `${b.d} matrimoniale${b.d > 1 ? "i" : ""}` : "", b.s ? `${b.s} singol${b.s > 1 ? "i" : "o"}` : ""].filter(Boolean).join(" + ") || "—" : "—"}</div>
         </div>
       </div>
-      {c.guests % 2 === 1 && !(c.report || {}).kits && <p className="text-[11px] text-amber-700 mt-2">Ospiti dispari: servono {P.kitsFor(c.guests)} kit (arrotondati al numero pari).</p>}
-      {!c.guests && <p className="text-[11px] text-gray-500 mt-2">Il calendario non indica gli ospiti: l'addetta inserisce i kit usati alla fine.</p>}
-      {apt?.kit && <p className="text-[11px] text-gray-500 mt-2 flex items-center gap-1"><Shirt size={12} /> {apt.kit}</p>}
+      {!beds && <p className="text-[11px] text-amber-700 mt-2">Letti dell'appartamento non ancora inseriti dall'host.</p>}
+      {beds && c.guests % 2 === 1 && kit?.oddExtra && !r.beds && <p className="text-[11px] text-amber-700 mt-2">Ospiti dispari: si prepara anche un letto in più, per sicurezza.</p>}
+      {b?.over && <p className="text-[11px] text-rose-700 mt-2">Più ospiti ({c.guests}) dei posti letto ({b.cap}): verifica con l'host (divano letto?).</p>}
+      {!c.guests && !r.beds && <p className="text-[11px] text-gray-500 mt-2">Il calendario non indica gli ospiti: l'addetta indica i letti preparati alla fine.</p>}
+      {pieces && (
+        <div className="mt-3 pt-3 border-t border-gray-100 grid grid-cols-2 gap-x-3 gap-y-1">
+          {Object.entries(pieces).map(([id, n]) => (
+            <div key={id} className="text-xs text-gray-700 flex justify-between"><span className="truncate">{nameOf(kit, id)}</span><b className="ml-2">{n}</b></div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -215,89 +230,150 @@ function ReportBox({ c, apt, forHost }) {
       {!forHost && <div className="text-sm text-gray-700">Ore: <b>{flat != null ? P.hm(flat) : "forfait non impostato"}</b>{r.extraMin ? <> + <b>{P.hm(r.extraMin)} extra</b></> : null}</div>}
       {r.extraMin ? <div className="text-sm text-gray-800 mt-1"><b>Straordinario:</b> {r.extraNote || "—"}{forHost ? ` (${P.hm(r.extraMin)})` : ""}</div> : null}
       {r.damages ? <div className="text-sm text-rose-800 mt-1 flex gap-1.5"><AlertTriangle size={15} className="shrink-0 mt-0.5" /><span><b>Danni/problemi:</b> {r.damages}</span></div> : null}
-      {P.kitsUsed(c) != null && <div className="text-xs text-gray-600 mt-1">{P.kitsUsed(c)} kit usati</div>}
       <div className="text-[11px] text-gray-500 mt-1">Segnalato da {who}</div>
       {forHost && (r.extraMin || r.damages) ? <p className="text-[11px] text-amber-800 mt-2">Se vuoi, puoi addebitare questi costi all'ospite.</p> : null}
     </div>
   );
 }
-// Kit puliti in casa del cliente: controllo inventario (addette, host) e consegne (lavanderia)
-function KitStockBox({ apt, byName, canDeliver }) {
+// Inventario pezzo per pezzo di quello che c'è in casa
+function InventorySheet({ apt, byName, onClose }) {
   const s = P.usePulizie();
-  const st = P.kitStock(s, apt.id);
-  const [mode, setMode] = useState(null);
-  const [n, setN] = useState("");
-  if (s.needsSqlV3) return null;
+  const st = P.kitStatus(s, apt);
+  const kit = P.kitOf(s, apt.clientId);
+  const ids = Object.keys(st.full || {});
+  const [f, setF] = useState(() => Object.fromEntries(ids.map((id) => [id, ""])));
+  const [err, setErr] = useState("");
   const save = () => {
-    const v = parseInt(n, 10);
-    if (isNaN(v) || v < 0) return;
-    P.addKitEvent(apt.id, mode, v, byName);
-    setMode(null); setN("");
+    if (ids.some((id) => f[id] === "")) return setErr("Inserisci tutti i numeri (anche 0).");
+    P.saveInventory(apt.id, Object.fromEntries(ids.map((id) => [id, Number(f[id]) || 0])), byName);
+    onClose();
   };
+  return (
+    <div className="fixed inset-0 bg-black/40 z-50 flex items-end justify-center" onClick={onClose}>
+      <div className="bg-white w-full max-w-md rounded-t-3xl p-5 max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        <div className="text-lg font-bold text-gray-900">Inventario biancheria</div>
+        <p className="text-xs text-gray-500 mb-3">{apt.name} · conta i pezzi puliti presenti in casa (non quelli sporchi da ritirare).</p>
+        {ids.map((id) => (
+          <div key={id} className="flex items-center gap-3 py-2 border-t border-gray-100">
+            <div className="flex-1 text-sm text-gray-900">{nameOf(kit, id)}<div className="text-[11px] text-gray-400">servono {(kit.target || 4) * st.full[id]} per {kit.target || 4} kit</div></div>
+            <input type="number" min="0" inputMode="numeric" value={f[id]} onChange={(e) => { setF({ ...f, [id]: e.target.value }); setErr(""); }} className="w-20 text-center text-lg font-bold border border-gray-300 rounded-lg py-1.5" aria-label={nameOf(kit, id)} />
+          </div>
+        ))}
+        {err && <p className="text-sm text-rose-600 mt-2">{err}</p>}
+        <p className="text-[11px] text-gray-500 mt-2">Quello che manca per arrivare a {kit.target || 4} kit viene preparato dalla lavanderia e consegnato al prossimo check-out.</p>
+        <div className="flex gap-2 mt-4">
+          <button onClick={onClose} className="flex-1 border border-gray-300 rounded-xl py-3 text-sm font-semibold">Annulla</button>
+          <button onClick={save} className="flex-1 bg-gray-900 text-white rounded-xl py-3 text-sm font-bold">Salva inventario</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+// Kit in casa del cliente: scorta, previsione, inventario e consegna programmata
+function KitPanel({ apt, byName, admin, onCreateOrder }) {
+  const s = P.usePulizie();
+  const [inv, setInv] = useState(false);
+  const [showPieces, setShowPieces] = useState(false);
+  if (s.needsSqlV3) return null;
+  const st = P.kitStatus(s, apt);
+  const kit = P.kitOf(s, apt.clientId);
+  if (!st.ready) {
+    return (
+      <div className="border border-dashed border-gray-300 rounded-2xl p-4 mb-3 text-sm text-gray-500 flex gap-2">
+        <Package size={16} className="shrink-0 mt-0.5" />
+        <span>Kit in casa: {st.missingBeds ? "mancano i letti dell'appartamento" : "la lavanderia deve impostare il kit del cliente"}.</span>
+      </div>
+    );
+  }
+  const k = st.kits;
+  const req = st.request;
+  const reqPieces = req ? Object.values(req.items || {}).reduce((t, x) => t + x, 0) : 0;
   return (
     <div className="border border-gray-200 rounded-2xl p-4 mb-3">
       <div className="flex items-center justify-between">
         <div className="text-sm font-bold text-gray-900 flex items-center gap-2"><Package size={15} /> Kit puliti in casa</div>
-        <div className={`text-xl font-bold ${st.count != null && st.count <= 2 ? "text-rose-600" : "text-gray-900"}`}>{st.count == null ? "—" : Math.max(0, st.count)}</div>
+        <div className={`text-xl font-bold ${k != null && k <= 1 ? "text-rose-600" : "text-gray-900"}`}>{k == null ? "—" : `${Math.max(0, Math.floor(k * 10) / 10).toString().replace(".", ",")} / ${kit.target || 4}`}</div>
       </div>
       <p className="text-[11px] text-gray-500 mt-1">
-        {st.inventory ? `Ultimo controllo: ${st.inventory.qty} kit il ${new Date(st.inventory.at).toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit" })} (${st.inventory.by})` : "Nessun controllo inventario ancora."}
-        {st.delivered ? ` · +${st.delivered} consegnati` : ""}{st.used ? ` · −${st.used} usati dalle pulizie` : ""}
+        {st.inventory ? `Ultimo inventario il ${new Date(st.inventory.at).toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit" })} (${st.inventory.by})` : "Nessun inventario: il primo va fatto alla prossima pulizia."}
+        {st.known && st.forecast.length ? ` · copre ${st.covered} delle prossime ${st.forecast.length} pulizie` : ""}
       </p>
-      {st.count != null && st.count < 0 && <p className="text-[11px] text-rose-700 mt-1">Il conto è sotto zero: serve un controllo inventario.</p>}
-      {st.unknown > 0 && <p className="text-[11px] text-amber-700 mt-1">{st.unknown} pulizie senza numero di kit: il conto può non essere preciso.</p>}
-      {mode ? (
-        <div className="flex gap-2 mt-3">
-          <Input type="number" min="0" inputMode="numeric" autoFocus placeholder={mode === "inventario" ? "Kit contati in casa" : "Kit consegnati"} value={n} onChange={(e) => setN(e.target.value)} />
-          <button onClick={() => setMode(null)} className="border border-gray-300 rounded-lg px-3 text-sm font-semibold shrink-0">Annulla</button>
-          <button onClick={save} className="bg-gray-900 text-white rounded-lg px-3 text-sm font-bold shrink-0">Salva</button>
-        </div>
-      ) : (
-        <div className="flex gap-2 mt-3">
-          <button onClick={() => setMode("inventario")} className="flex-1 border border-gray-300 rounded-xl py-2 text-sm font-semibold text-gray-800">Controllo inventario</button>
-          {canDeliver && <button onClick={() => setMode("consegna")} className="flex-1 border border-gray-300 rounded-xl py-2 text-sm font-semibold text-gray-800">+ Consegna kit</button>}
+      {st.lowAt && !req && <p className="text-[11px] text-amber-800 mt-1">Inventario richiesto alla pulizia del {dayLabel(st.lowAt.date)}.</p>}
+      {st.unknown > 0 && <p className="text-[11px] text-amber-700 mt-1">{st.unknown} pulizie senza letti indicati: il conto può essere sfasato fino al prossimo inventario.</p>}
+      {req && (
+        <div className="mt-3 border border-blue-200 bg-blue-50 rounded-xl p-3">
+          <div className="text-sm font-bold text-blue-900">Consegna da fare{req.due ? ` entro ${dayLabel(req.due)}` : ""} · {reqPieces} pezzi</div>
+          <div className="text-xs text-blue-900 mt-1">{Object.entries(req.items).map(([id, n]) => `${n} ${nameOf(kit, id)}`).join(", ")}</div>
+          {admin && (
+            <div className="flex gap-2 mt-2">
+              {onCreateOrder && <button onClick={() => onCreateOrder({ clientId: apt.clientId, addressId: apt.addressId, items: req.items, date: req.due, note: `Kit pulizie ${apt.name}` })} className="flex-1 bg-gray-900 text-white rounded-lg py-2 text-xs font-bold">Crea ordine biancheria</button>}
+              <button onClick={() => P.markKitDelivered(req.id)} className="flex-1 border border-gray-300 bg-white rounded-lg py-2 text-xs font-bold text-gray-800">Segna consegnato</button>
+            </div>
+          )}
         </div>
       )}
+      {admin && st.known && (
+        <button onClick={() => setShowPieces(!showPieces)} className="text-xs font-semibold text-gray-600 mt-3">{showPieces ? "Nascondi pezzi" : "Vedi pezzo per pezzo"}</button>
+      )}
+      {showPieces && (
+        <div className="mt-2 space-y-1">
+          {Object.keys(st.full).map((id) => (
+            <div key={id} className="text-xs flex justify-between text-gray-700"><span>{nameOf(kit, id)}</span><span><b className={st.stock[id] < st.full[id] ? "text-rose-600" : ""}>{Math.max(0, st.stock[id])}</b> / {(kit.target || 4) * st.full[id]}</span></div>
+          ))}
+        </div>
+      )}
+      <button onClick={() => setInv(true)} className="w-full mt-3 border border-gray-300 rounded-xl py-2 text-sm font-semibold text-gray-800">Fai inventario pezzo per pezzo</button>
+      {inv && <InventorySheet apt={apt} byName={byName} onClose={() => setInv(false)} />}
     </div>
   );
 }
-// Posizione: link di Google Maps incollato oppure punto GPS preso sul posto
-function PositionEditor({ apt, up }) {
-  const [msg, setMsg] = useState("");
-  const info = apt.info || {};
-  const href = P.mapsHref(apt);
-  const setInfo = (f) => up({ info: { ...info, ...f } });
-  const gps = () => {
-    if (!navigator.geolocation) return setMsg("Questo telefono non permette di leggere la posizione.");
-    setMsg("Cerco la posizione…");
-    navigator.geolocation.getCurrentPosition(
-      (p) => { setInfo({ lat: +p.coords.latitude.toFixed(6), lng: +p.coords.longitude.toFixed(6) }); setMsg(`Posizione salvata (precisione circa ${Math.round(p.coords.accuracy)} m).`); },
-      () => setMsg("Posizione non disponibile: consenti l'accesso alla posizione e riprova, oppure incolla il link di Google Maps."),
-      { enableHighAccuracy: true, timeout: 15000 }
-    );
-  };
+// Letti dell'appartamento (li inserisce l'host, servono per calcolare la biancheria)
+function BedsEditor({ apt, compact }) {
+  const b = P.bedsOf(apt) || { double: 0, single: 0 };
+  const set = (k, v) => P.setBeds(apt.id, { ...(apt.info?.beds || {}), ...b, [k]: Math.max(0, v), ...(compact ? {} : { confirmed: true }) });
+  const Row = ({ k, label }) => (
+    <div className="flex items-center justify-between py-1">
+      <span className="text-sm text-gray-800">{label}</span>
+      <span className="flex items-center gap-2">
+        <button onClick={() => set(k, b[k] - 1)} className="w-8 h-8 rounded-full border border-gray-300 flex items-center justify-center" aria-label={`Meno ${label}`}><Minus size={14} /></button>
+        <span className="w-6 text-center font-bold">{b[k]}</span>
+        <button onClick={() => set(k, b[k] + 1)} className="w-8 h-8 rounded-full border border-gray-300 flex items-center justify-center" aria-label={`Più ${label}`}><Plus size={14} /></button>
+      </span>
+    </div>
+  );
   return (
-    <div className="border border-gray-200 rounded-2xl p-4 mb-4 space-y-2">
-      <div className="text-sm font-bold text-gray-900">Posizione sulla mappa</div>
-      <p className="text-xs text-gray-500">Serve all'addetta per arrivare esattamente all'ingresso. Se sei nell'appartamento usa il GPS, altrimenti incolla il link da Google Maps (Condividi → Copia link).</p>
-      <button onClick={gps} className="w-full border border-gray-300 rounded-xl py-2.5 text-sm font-semibold text-gray-800 flex items-center justify-center gap-2"><LocateFixed size={15} /> Usa la mia posizione attuale</button>
-      <Input placeholder="Link di Google Maps (https://maps.app.goo.gl/…)" value={info.mapUrl || ""} onChange={(e) => setInfo({ mapUrl: e.target.value.trim() })} />
-      {info.lat != null && info.lat !== "" && (
-        <div className="flex items-center justify-between text-xs text-gray-600 bg-gray-50 rounded-lg px-3 py-2">
-          <span>Punto GPS: {info.lat}, {info.lng}</span>
-          <button onClick={() => setInfo({ lat: null, lng: null })} className="font-semibold text-rose-600">Togli</button>
-        </div>
-      )}
-      {msg && <p className="text-xs text-gray-600">{msg}</p>}
-      {href ? <a href={href} target="_blank" rel="noreferrer" className="text-xs font-semibold text-gray-800 flex items-center gap-1"><MapPin size={12} /> Prova: apri in Google Maps</a> : <p className="text-xs text-rose-600">Nessuna posizione e nessun indirizzo: l'addetta non vedrà la mappa.</p>}
+    <div className={compact ? "" : "border border-gray-200 rounded-2xl p-4 mb-4"}>
+      {!compact && <div className="text-sm font-bold text-gray-900 mb-1">Letti</div>}
+      <Row k="double" label="Letti matrimoniali" />
+      <Row k="single" label="Letti singoli" />
+      <p className="text-[11px] text-gray-500 mt-1">Posti letto: {b.double * 2 + b.single}. In base agli ospiti l'app indica quali letti preparare e quanta biancheria serve.</p>
     </div>
   );
 }
-// Fine pulizia dell'addetta: kit usati + lavoro straordinario motivato + danni
+// L'host deve inserire i letti di ogni appartamento (anche se è già registrato)
+function BedsPrompt({ apts }) {
+  const list = apts.filter((a) => !(a.info?.beds?.confirmed));
+  if (!list.length) return null;
+  const a = list[0];
+  const b = P.bedsOf(a);
+  return (
+    <div className="border-2 border-gray-900 rounded-2xl p-4 mb-4">
+      <div className="text-sm font-bold text-gray-900">Quanti letti ci sono in {a.name}?</div>
+      <p className="text-xs text-gray-500 mb-2">Serve per sapere quali letti preparare e quanta biancheria portare.{list.length > 1 ? ` (${list.length} appartamenti da completare)` : ""}</p>
+      <BedsEditor apt={a} compact />
+      <button disabled={!b || b.double + b.single === 0} onClick={() => P.setBeds(a.id, { ...b, confirmed: true })} className="w-full mt-2 bg-gray-900 disabled:bg-gray-300 text-white rounded-xl py-2.5 text-sm font-bold">Conferma</button>
+    </div>
+  );
+}
+// Fine pulizia dell'addetta: letti preparati e set bagno + lavoro straordinario motivato + danni
 function CompleteSheet({ cleaning: c, cleanerId, onClose }) {
   const s = P.usePulizie();
   const apt = s.apartments.find((a) => a.id === c.apartmentId);
-  const [kits, setKits] = useState(P.kitsFor(c.guests) ?? "");
+  const kit = P.kitOf(s, apt.clientId);
+  const calc = P.bedsFor(c.guests, P.bedsOf(apt), kit ? kit.oddExtra : true);
+  const [d, setD] = useState(calc ? calc.d : 0);
+  const [sg, setSg] = useState(calc ? calc.s : 0);
+  const [towels, setTowels] = useState(c.guests || 0);
   const [extra, setExtra] = useState(0);
   const [why, setWhy] = useState("");
   const [damages, setDamages] = useState("");
@@ -305,36 +381,36 @@ function CompleteSheet({ cleaning: c, cleanerId, onClose }) {
   const flat = P.flatMin(apt);
   const confirm = () => {
     if (extra > 0 && !why.trim()) return setErr("Scrivi il motivo del tempo extra: arriva all'host.");
-    P.completeCleaning(c.id, { kits: kits === "" ? null : Number(kits), extraMin: extra, extraNote: why, damages, by: cleanerId });
+    P.completeCleaning(c.id, { beds: { d, s: sg }, towels, extraMin: extra, extraNote: why, damages, by: cleanerId });
     onClose();
   };
+  const Step = ({ value, onChange, label, step = 1, show }) => (
+    <div className="flex items-center justify-between py-1.5">
+      <span className="text-sm text-gray-800">{label}</span>
+      <span className="flex items-center gap-2">
+        <button onClick={() => onChange(Math.max(0, value - step))} className="w-9 h-9 rounded-full border border-gray-300 flex items-center justify-center" aria-label={`Meno ${label}`}><Minus size={15} /></button>
+        <span className="min-w-[64px] text-center font-bold text-gray-900">{show ? show(value) : value}</span>
+        <button onClick={() => onChange(value + step)} className="w-9 h-9 rounded-full border border-gray-300 flex items-center justify-center" aria-label={`Più ${label}`}><Plus size={15} /></button>
+      </span>
+    </div>
+  );
   return (
     <div className="fixed inset-0 bg-black/40 z-50 flex items-end justify-center" onClick={onClose}>
       <div className="bg-white w-full max-w-md rounded-t-3xl p-5 max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
         <div className="text-lg font-bold text-gray-900">Fine pulizia</div>
-        <p className="text-xs text-gray-500 mb-4">{apt.name} · {flat != null ? `${P.hm(flat)} a forfait` : "ore a forfait non ancora impostate dalla lavanderia"}</p>
-
-        <div className="text-sm font-bold text-gray-900 mb-1">Kit biancheria usati</div>
-        <div className="flex items-center gap-3 mb-1">
-          <button onClick={() => setKits(Math.max(0, (Number(kits) || 0) - 1))} className="w-10 h-10 rounded-full border border-gray-300 flex items-center justify-center" aria-label="Meno kit"><Minus size={16} /></button>
-          <input type="number" inputMode="numeric" value={kits} onChange={(e) => setKits(e.target.value === "" ? "" : Math.max(0, parseInt(e.target.value, 10) || 0))} className="w-16 text-center text-xl font-bold border border-gray-300 rounded-lg py-1.5" />
-          <button onClick={() => setKits((Number(kits) || 0) + 1)} className="w-10 h-10 rounded-full border border-gray-300 flex items-center justify-center" aria-label="Più kit"><Plus size={16} /></button>
-        </div>
-        <p className="text-[11px] text-gray-500 mb-4">{c.guests ? `${c.guests} ospiti → ${P.kitsFor(c.guests)} kit${c.guests % 2 ? " (dispari: arrotondato al pari)" : ""}. Correggi se ne hai usati di più o di meno.` : "Il calendario non indica gli ospiti: inserisci quanti kit hai usato."}</p>
-
-        <div className="text-sm font-bold text-gray-900 mb-1">Tempo extra (straordinario)</div>
-        <p className="text-[11px] text-gray-500 mb-2">Solo se hai trovato una situazione fuori dal normale (molto sporco, danni da sistemare…).</p>
-        <div className="flex items-center gap-3 mb-2">
-          <button onClick={() => setExtra(Math.max(0, extra - 15))} className="w-10 h-10 rounded-full border border-gray-300 flex items-center justify-center" aria-label="Meno tempo"><Minus size={16} /></button>
-          <div className="w-24 text-center text-xl font-bold text-gray-900">{extra ? P.hm(extra) : "Nessuno"}</div>
-          <button onClick={() => setExtra(extra + 15)} className="w-10 h-10 rounded-full border border-gray-300 flex items-center justify-center" aria-label="Più tempo"><Plus size={16} /></button>
-        </div>
-        {extra > 0 && <TextArea rows={2} placeholder="Cosa hai dovuto fare in più? (es. forno da sgrassare, moquette macchiata)" value={why} onChange={(e) => { setWhy(e.target.value); setErr(""); }} />}
-
-        <div className="text-sm font-bold text-gray-900 mb-1 mt-4">Danni o problemi per l'host</div>
+        <p className="text-xs text-gray-500 mb-3">{apt.name} · {flat != null ? `${P.hm(flat)} a forfait` : "ore a forfait non ancora impostate dalla lavanderia"}</p>
+        <div className="text-sm font-bold text-gray-900">Biancheria usata</div>
+        <Step label="Letti matrimoniali" value={d} onChange={setD} />
+        <Step label="Letti singoli" value={sg} onChange={setSg} />
+        <Step label="Set bagno (ospiti)" value={towels} onChange={setTowels} />
+        <p className="text-[11px] text-gray-500 mb-3">{calc ? "Già calcolati dagli ospiti: correggi solo se hai preparato diversamente." : "Indica cosa hai preparato: serve per contare la biancheria in casa."}</p>
+        <div className="text-sm font-bold text-gray-900 mt-1">Tempo extra (straordinario)</div>
+        <p className="text-[11px] text-gray-500">Solo se hai trovato una situazione fuori dal normale (molto sporco, danni da sistemare…).</p>
+        <Step label="Tempo in più" value={extra} onChange={setExtra} step={15} show={(v) => (v ? P.hm(v) : "Nessuno")} />
+        {extra > 0 && <TextArea rows={2} placeholder="Cosa hai dovuto fare in più? (es. forno da sgrassare)" value={why} onChange={(e) => { setWhy(e.target.value); setErr(""); }} />}
+        <div className="text-sm font-bold text-gray-900 mb-1 mt-3">Danni o problemi per l'host</div>
         <TextArea rows={2} placeholder="Es. bicchiere rotto, macchia sul divano (lascia vuoto se tutto ok)" value={damages} onChange={(e) => setDamages(e.target.value)} />
-        <p className="text-[11px] text-gray-500 mt-1">Tempo extra e danni arrivano all'host, che può addebitarli all'ospite. Le ore arrivano alla lavanderia.</p>
-
+        <p className="text-[11px] text-gray-500 mt-1">Tempo extra e danni arrivano all'host, che può addebitarli all'ospite.</p>
         {err && <p className="text-sm text-rose-600 mt-3">{err}</p>}
         <div className="flex gap-2 mt-4">
           <button onClick={onClose} className="flex-1 border border-gray-300 rounded-xl py-3 text-sm font-semibold">Annulla</button>
@@ -344,33 +420,90 @@ function CompleteSheet({ cleaning: c, cleanerId, onClose }) {
     </div>
   );
 }
-// Novità per lavanderia o host (pulizie fatte, segnalazioni, inventari)
-function NewsList({ to, kinds }) {
+// Avvisi brevi con "Vai" (apre la pulizia o l'appartamento) e "Togli" (non compare più)
+function NewsList({ to, kinds, onOpen }) {
   const s = P.usePulizie();
   const list = P.unread(s, to, kinds);
   if (!list.length) return null;
   return (
     <div className="mb-4 space-y-2">
-      <div className="flex items-center justify-between">
-        <div className="text-xs font-bold text-gray-600">Novità ({list.length})</div>
-        {list.length > 1 && <button onClick={() => P.markRead(to, kinds)} className="text-[11px] font-semibold text-gray-600">Segna tutte lette</button>}
-      </div>
-      {list.slice(0, 6).map((n) => (
-        <div key={n.id} className={`border rounded-2xl p-3 flex items-start gap-3 ${n.kind === "segnalazione" || /Danni|extra/.test(n.text) ? "border-amber-300 bg-amber-50" : "border-blue-200 bg-blue-50"}`}>
-          <div className="flex-1 text-sm text-gray-900">{n.text}<div className="text-[11px] text-gray-500 mt-0.5">{new Date(n.date).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</div></div>
-          <button onClick={() => P.markNotificationRead(n.id)} className="text-xs font-bold text-gray-800 border border-gray-300 bg-white rounded-full px-3 py-1">Ok</button>
+      {list.slice(0, 5).map((n) => (
+        <div key={n.id} className={`border rounded-xl px-3 py-2 flex items-center gap-2 ${n.kind === "kit" ? "border-blue-200 bg-blue-50" : "border-amber-300 bg-amber-50"}`}>
+          {n.kind === "kit" ? <Package size={15} className="text-blue-700 shrink-0" /> : <AlertTriangle size={15} className="text-amber-700 shrink-0" />}
+          <div className="flex-1 min-w-0 text-sm text-gray-900 leading-snug">{n.text}</div>
+          {n.ref && onOpen && <button onClick={() => { P.markNotificationRead(n.id); onOpen(n.ref); }} className="text-xs font-bold bg-gray-900 text-white rounded-full px-3 py-1 shrink-0">Vai</button>}
+          <button onClick={() => P.markNotificationRead(n.id)} className="w-7 h-7 rounded-full border border-gray-300 bg-white flex items-center justify-center shrink-0" aria-label="Togli avviso"><X size={13} /></button>
         </div>
       ))}
+      {list.length > 5 && <button onClick={() => P.markRead(to, kinds)} className="text-[11px] font-semibold text-gray-600">Togli tutti ({list.length})</button>}
     </div>
   );
 }
 function SqlV3Banner() {
   const s = P.usePulizie();
   if (!s.needsSqlV3 || s.demo) return null;
-  return <div className="border border-amber-300 bg-amber-50 rounded-2xl p-3 mb-3 text-xs text-amber-900">Ore a forfait, posizione GPS, resoconti e kit in casa si attivano dopo aver rieseguito su Neon il file aggiornato <b>sql/pulizie-guida-fatture.sql</b> (poi Data API → Refresh schema cache).</div>;
+  return <div className="border border-amber-300 bg-amber-50 rounded-2xl p-3 mb-3 text-xs text-amber-900">Ore a forfait, posizione GPS, letti, kit e resoconti si attivano dopo aver rieseguito su Neon il file aggiornato <b>sql/pulizie-guida-fatture.sql</b> (poi Data API → Refresh schema cache).</div>;
 }
-
-export function ServiziExtraCard({ client, addresses = [] }) {
+// Kit di biancheria del cliente (lavanderia): numero di kit da tenere in casa e composizione pezzo per pezzo
+function KitSettingsCard({ client, catalog }) {
+  const s = P.usePulizie();
+  const cur = P.kitOf(s, client.id);
+  const kit = cur || P.defaultKit(catalog);
+  const [open, setOpen] = useState(false);
+  const save = (k) => P.setKitSettings(client.id, k);
+  const items = (catalog || []).filter((it) => /lenzuol|federa|asciugam|telo|tappet|copripiumino|scendibagno/i.test(`${it.name} ${it.category}`));
+  const setComp = (it, key, v) => {
+    const comp = { ...(kit.comp || {}) };
+    const row = { name: it.name, d: 0, s: 0, g: 0, c: 0, ...(comp[it.id] || {}), [key]: Math.max(0, Number(v) || 0) };
+    if (!row.d && !row.s && !row.g && !row.c) delete comp[it.id]; else comp[it.id] = row;
+    save({ ...kit, comp });
+  };
+  return (
+    <div className="bg-white border border-gray-100 rounded-xl px-3 py-2 mb-2">
+      <div className="flex items-center justify-between">
+        <div>
+          <div className="text-xs font-bold text-gray-700">Kit di biancheria in casa</div>
+          <div className="text-[11px] text-gray-500">{cur ? `${kit.target} kit da tenere · ${Object.keys(kit.comp || {}).length} capi nel kit` : "Non ancora impostato"}</div>
+        </div>
+        <button onClick={() => { if (!cur) save(kit); setOpen(!open); }} className="text-xs font-semibold border border-gray-300 rounded-lg px-3 py-1.5">{open ? "Chiudi" : cur ? "Modifica" : "Imposta"}</button>
+      </div>
+      {open && (
+        <div className="mt-3 space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-sm text-gray-800">Kit da tenere in casa</span>
+            <span className="flex items-center gap-2">
+              <button onClick={() => save({ ...kit, target: Math.max(1, (kit.target || 4) - 1) })} className="w-8 h-8 rounded-full border border-gray-300 flex items-center justify-center" aria-label="Meno kit"><Minus size={14} /></button>
+              <span className="w-6 text-center font-bold">{kit.target || 4}</span>
+              <button onClick={() => save({ ...kit, target: (kit.target || 4) + 1 })} className="w-8 h-8 rounded-full border border-gray-300 flex items-center justify-center" aria-label="Più kit"><Plus size={14} /></button>
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-sm text-gray-800">Ospiti dispari: prepara un letto in più</span>
+            <Toggle on={kit.oddExtra !== false} onChange={(v) => save({ ...kit, oddExtra: v })} />
+          </div>
+          <div>
+            <div className="grid grid-cols-[1fr_44px_44px_44px_44px] gap-1 text-[10px] font-bold text-gray-500 text-center mb-1">
+              <span className="text-left">Pezzi per…</span><span>matr.</span><span>sing.</span><span>ospite</span><span>pulizia</span>
+            </div>
+            {items.map((it) => {
+              const r = (kit.comp || {})[it.id] || {};
+              return (
+                <div key={it.id} className="grid grid-cols-[1fr_44px_44px_44px_44px] gap-1 items-center py-0.5">
+                  <span className="text-xs text-gray-800 truncate">{it.name}</span>
+                  {["d", "s", "g", "c"].map((k) => (
+                    <input key={k} type="number" min="0" inputMode="numeric" value={r[k] || 0} onChange={(e) => setComp(it, k, e.target.value)} className={`w-full border rounded-md py-1 text-center text-sm ${r[k] ? "border-gray-900 font-bold" : "border-gray-200 text-gray-400"}`} aria-label={`${it.name} ${k}`} />
+                  ))}
+                </div>
+              );
+            })}
+            <p className="text-[11px] text-gray-500 mt-1">Esempio: letto matrimoniale = 2 lenzuola matrimoniali + 2 federe; per ogni ospite 1 asciugamano viso + 1 telo doccia; per ogni pulizia 1 tappetino.</p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+export function ServiziExtraCard({ client, addresses = [], catalog = [] }) {
   const s = P.usePulizie();
   const sv = s.services[client.id] || {};
   const [guidesOpen, setGuidesOpen] = useState(false);
@@ -431,6 +564,7 @@ export function ServiziExtraCard({ client, addresses = [] }) {
         </div>
         <Toggle on={!!sv.pulizie} onChange={(v) => P.setService(client.id, "pulizie", v)} />
       </div>
+      {sv.pulizie && !s.needsSqlV3 && <KitSettingsCard client={client} catalog={catalog} />}
       {sv.pulizie && (
         <div className="bg-white border border-gray-100 rounded-xl px-3 py-2 mb-2">
           <div className="text-xs font-bold text-gray-700 mb-1">Appartamenti e prezzo a pulizia</div>
@@ -474,7 +608,7 @@ export function ServiziExtraCard({ client, addresses = [] }) {
               <span className="text-sm font-bold text-gray-900">Guide di {client.name}</span>
               <button onClick={() => setGuidesOpen(false)} className="text-sm font-semibold text-gray-700 flex items-center gap-1"><X size={16} /> Chiudi</button>
             </div>
-            <GuidaHostScreen client={client} />
+            <GuidaHostScreen client={client} admin />
           </div>
         </div>
       )}
@@ -500,7 +634,7 @@ export function SaveBanner() {
 // =====================================================================
 // LAVANDERIA: gestione pulizie di tutti i clienti + addette
 // =====================================================================
-export function PulizieAdminScreen({ clients }) {
+export function PulizieAdminScreen({ clients, onCreateOrder }) {
   const s = P.usePulizie();
   const [tab, setTab] = useState("calendario");
   const [openId, setOpenId] = useState(null);
@@ -516,7 +650,12 @@ export function PulizieAdminScreen({ clients }) {
   const open = openId && s.cleanings.find((c) => c.id === openId);
   if (open) return <AdminCleaningDetail cleaning={open} clients={clients} onBack={() => setOpenId(null)} />;
   const aptEdit = aptOpen && s.apartments.find((a) => a.id === aptOpen);
-  if (aptEdit) return <ApartmentSettings apt={aptEdit} cleaners={s.cleaners} admin clientName={clients.find((c) => c.id === aptEdit.clientId)?.name} onBack={() => setAptOpen(null)} />;
+  if (aptEdit) return <ApartmentSettings apt={aptEdit} cleaners={s.cleaners} admin clientName={clients.find((c) => c.id === aptEdit.clientId)?.name} onCreateOrder={onCreateOrder} onBack={() => setAptOpen(null)} />;
+  const openRef = (ref) => {
+    const [k, id] = String(ref).split(":");
+    if (k === "cleaning" && s.cleanings.some((c) => c.id === id)) setOpenId(id);
+    if (k === "apt" && s.apartments.some((a) => a.id === id)) setAptOpen(id);
+  };
   // Appartamenti che usano il servizio pulizie (clienti attivi, non esclusi)
   const serviceApts = s.apartments.filter((a) => s.services[a.clientId]?.pulizie && !a.pulizieOff);
   const calCleanings = aptFilter ? s.cleanings.filter((c) => c.apartmentId === aptFilter) : s.cleanings.filter((c) => serviceApts.some((a) => a.id === c.apartmentId));
@@ -535,7 +674,7 @@ export function PulizieAdminScreen({ clients }) {
       <Header title="Pulizie" subtitle={`${activeClients.length} clienti · ${serviceApts.length} appartamenti con servizio attivo`} />
       <SaveBanner />
       <SqlV3Banner />
-      <NewsList to="admin" kinds={["fatta", "kit"]} />
+      <NewsList to="admin" kinds={["fatta", "kit"]} onOpen={openRef} />
       {(toAssign.length > 0 || toPay.length > 0) && (
         <div className="space-y-2 mb-4">
           {toAssign.length > 0 && (
@@ -586,7 +725,7 @@ export function PulizieAdminScreen({ clients }) {
             <div key={cl.id} className="mb-4">
               <div className="text-xs font-bold text-gray-600 mb-2">{cl.name}</div>
               {serviceApts.filter((a) => a.clientId === cl.id).map((a) => {
-                const st = P.kitStock(s, a.id);
+                const st = P.kitStatus(s, a);
                 const flat = P.flatMin(a);
                 const next = s.cleanings.filter((c) => c.apartmentId === a.id && !["fatta", "annullata"].includes(c.status)).sort((x, y) => x.date.localeCompare(y.date))[0];
                 return (
@@ -600,7 +739,7 @@ export function PulizieAdminScreen({ clients }) {
                     </div>
                     <div className="flex gap-2 mt-3 text-[11px]">
                       <span className={`flex-1 rounded-lg px-2 py-1.5 ${flat == null ? "bg-amber-50 text-amber-800" : "bg-gray-50 text-gray-700"}`}>Forfait: <b>{flat == null ? "da impostare" : P.hm(flat)}</b></span>
-                      <span className={`flex-1 rounded-lg px-2 py-1.5 ${st.count != null && st.count <= 2 ? "bg-rose-50 text-rose-700" : "bg-gray-50 text-gray-700"}`}>Kit in casa: <b>{st.count == null ? "—" : Math.max(0, st.count)}</b></span>
+                      <span className={`flex-1 rounded-lg px-2 py-1.5 ${st.request ? "bg-blue-50 text-blue-800" : st.kits != null && st.kits <= 1 ? "bg-rose-50 text-rose-700" : "bg-gray-50 text-gray-700"}`}>Kit: <b>{st.request ? `consegna ${st.request.due ? dayLabel(st.request.due) : ""}` : st.kits == null ? (st.ready ? "da contare" : "—") : String(Math.max(0, Math.floor(st.kits * 10) / 10)).replace(".", ",")}</b></span>
                       <span className="flex-1 rounded-lg px-2 py-1.5 bg-gray-50 text-gray-700">Prossima: <b>{next ? dayLabel(next.date) : "—"}</b></span>
                     </div>
                   </Card>
@@ -684,20 +823,6 @@ export function PulizieAdminScreen({ clients }) {
             unit="€ per ogni 5 stelle"
             onChange={(v) => P.setSetting("bonusPerFive", Math.max(0, v))}
           />
-          <Stepper
-            title="Video nelle guide ospiti"
-            help="Quanti video può caricare ogni cliente in tutte le sue guide. Oltre il limite può usare i link YouTube."
-            value={s.settings.videoMaxPerClient}
-            unit="video per cliente"
-            onChange={(v) => P.setSetting("videoMaxPerClient", Math.max(0, v))}
-          />
-          <Stepper
-            title="Dimensione massima di un video"
-            help="50 MB bastano per circa 1 minuto in qualità 720p."
-            value={s.settings.videoMaxMb}
-            unit="MB per video"
-            onChange={(v) => P.setSetting("videoMaxMb", Math.max(10, v))}
-          />
           <div className="text-xs font-bold text-gray-600 mb-2 mt-5">Premi da pagare</div>
           {toPay.length === 0 && <p className="text-sm text-gray-500 mb-3">Nessun premio in sospeso.</p>}
           {toPay.map((b) => (
@@ -749,7 +874,7 @@ function AdminCleaningDetail({ cleaning: c, clients, onBack }) {
       <Header title={apt.name} subtitle={`${client?.name || ""} · ${dayLabel(c.date)} · ${c.time} · da ${c.source}${c.guests ? ` · ${c.guests} ospiti` : ""}`} onBack={onBack} right={<Badge kind={c.status} />} />
       {c.note && <div className="border border-amber-200 bg-amber-50 rounded-2xl p-3 mb-3 text-sm text-amber-800"><b>Nota dell'host:</b> {c.note}</div>}
       <ReportBox c={c} apt={apt} />
-      <GuestsKitsBox c={c} apt={apt} />
+      <BedsBox c={c} apt={apt} />
       <MapLink apt={apt} />
       {c.status !== "fatta" && c.status !== "annullata" && <CancelCleaning cleaning={c} onDone={onBack} />}
 
@@ -916,7 +1041,8 @@ export function PulizieHostScreen({ client }) {
     <div className="px-6 pt-5 pb-8 relative">
       <Header title="Pulizie" subtitle="Generate dai calendari dei tuoi annunci" />
       <SaveBanner />
-      <NewsList to={`client:${client.id}`} kinds={["segnalazione"]} />
+      <NewsList to={`client:${client.id}`} kinds={["segnalazione"]} onOpen={(ref) => { const [k, id] = String(ref).split(":"); if (k === "cleaning" && s.cleanings.some((c) => c.id === id)) setDetailId(id); }} />
+      <BedsPrompt apts={myApts} />
       <Tabs items={[{ key: "calendario", label: "Calendario" }, { key: "impostazioni", label: "Impostazioni" }]} active={tab} onChange={setTab} />
 
       {tab === "calendario" && (
@@ -979,7 +1105,7 @@ function CleaningDetail({ cleaning: c, onBack }) {
         </div>
       </div>
       <ReportBox c={c} apt={apt} forHost />
-      <GuestsKitsBox c={c} apt={apt} />
+      <BedsBox c={c} apt={apt} />
       {(c.helpers || []).length > 0 && (
         <div className="border border-gray-200 rounded-2xl p-4 mb-3">
           <div className="text-sm font-bold text-gray-900 mb-2">Con l'aiuto di</div>
@@ -1041,7 +1167,42 @@ function ManualCleaningSheet({ apartments, onClose }) {
   );
 }
 
-function ApartmentSettings({ apt, cleaners, onBack, admin, clientName }) {
+// Nome, indirizzo e posizione esatta insieme (GPS sul posto oppure link di Google Maps)
+function PlaceCard({ apt, up }) {
+  const [msg, setMsg] = useState("");
+  const [link, setLink] = useState(false);
+  const info = apt.info || {};
+  const href = P.mapsHref(apt);
+  const gpsOn = info.lat != null && info.lat !== "";
+  const setInfo = (f) => up({ info: { ...info, ...f } });
+  const gps = () => {
+    if (!navigator.geolocation) return setMsg("Questo telefono non permette di leggere la posizione.");
+    setMsg("Cerco la posizione…");
+    navigator.geolocation.getCurrentPosition(
+      (p) => { setInfo({ lat: +p.coords.latitude.toFixed(6), lng: +p.coords.longitude.toFixed(6) }); setMsg(`Punto salvato (precisione ${Math.round(p.coords.accuracy)} m).`); },
+      () => setMsg("Posizione non disponibile: consenti l'accesso alla posizione o incolla il link di Google Maps."),
+      { enableHighAccuracy: true, timeout: 15000 }
+    );
+  };
+  return (
+    <div className="border border-gray-200 rounded-2xl p-4 mb-4 space-y-2">
+      <Input value={apt.name} placeholder="Nome appartamento" onChange={(e) => up({ name: e.target.value })} />
+      <Input value={apt.address} placeholder="Indirizzo (via, civico, città)" onChange={(e) => up({ address: e.target.value })} />
+      <div className="flex gap-2">
+        <button onClick={gps} className="flex-1 border border-gray-300 rounded-lg py-2 text-xs font-semibold text-gray-800 flex items-center justify-center gap-1.5"><LocateFixed size={14} /> {gpsOn ? "Aggiorna punto GPS" : "Sono qui: usa GPS"}</button>
+        <button onClick={() => setLink(!link)} className={`flex-1 border rounded-lg py-2 text-xs font-semibold flex items-center justify-center gap-1.5 ${info.mapUrl ? "border-gray-900 text-gray-900" : "border-gray-300 text-gray-800"}`}><Link size={14} /> Link Google Maps</button>
+      </div>
+      {link && <Input placeholder="Incolla il link (Condividi → Copia link)" value={info.mapUrl || ""} onChange={(e) => setInfo({ mapUrl: e.target.value.trim() })} />}
+      <div className="flex items-center justify-between text-[11px]">
+        {href ? <a href={href} target="_blank" rel="noreferrer" className="font-semibold text-gray-800 flex items-center gap-1"><MapPin size={11} /> {gpsOn ? `Punto GPS ${info.lat}, ${info.lng}` : info.mapUrl ? "Link di Google Maps" : "Dall'indirizzo"} · apri</a> : <span className="text-rose-600">Nessuna posizione: l'addetta non vedrà la mappa</span>}
+        {gpsOn && <button onClick={() => setInfo({ lat: null, lng: null })} className="font-semibold text-rose-600">Togli GPS</button>}
+      </div>
+      {msg && <p className="text-[11px] text-gray-600">{msg}</p>}
+    </div>
+  );
+}
+
+function ApartmentSettings({ apt, cleaners, onBack, admin, clientName, onCreateOrder }) {
   const [newLink, setNewLink] = useState("");
   const [syncMsg, setSyncMsg] = useState("");
   const doSync = async () => {
@@ -1083,11 +1244,7 @@ function ApartmentSettings({ apt, cleaners, onBack, admin, clientName }) {
     <div className="px-6 pt-5 pb-8">
       <Header title={apt.name} subtitle={admin ? `${clientName || "Cliente"} · impostazioni pulizie` : "Impostazioni pulizie"} onBack={onBack} />
       <SqlV3Banner />
-      <div className="border border-gray-200 rounded-2xl p-4 mb-4 space-y-2">
-        <div className="text-sm font-bold text-gray-900">Nome e indirizzo</div>
-        <Input value={apt.name} onChange={(e) => up({ name: e.target.value })} />
-        <Input value={apt.address} placeholder="Indirizzo (via, civico, città)" onChange={(e) => up({ address: e.target.value })} />
-      </div>
+      <PlaceCard apt={apt} up={up} />
       {admin && (
         <div className="border border-gray-900 rounded-2xl p-4 mb-4 space-y-3">
           <div className="text-sm font-bold text-gray-900">Solo lavanderia</div>
@@ -1102,8 +1259,8 @@ function ApartmentSettings({ apt, cleaners, onBack, admin, clientName }) {
           <p className="text-[11px] text-gray-500">{P.flatMin(apt) != null ? `Ogni pulizia vale ${P.hm(P.flatMin(apt))} per l'addetta (e per chi aiuta), più il tempo extra che segnala lei con il motivo.` : "Senza forfait le ore delle pulizie restano a zero: impostalo."}</p>
         </div>
       )}
-      <PositionEditor apt={apt} up={up} />
-      <KitStockBox apt={apt} byName={admin ? "Lavanderia" : clientName || "Host"} canDeliver={admin} />
+      <BedsEditor apt={apt} />
+      <KitPanel apt={apt} byName={admin ? "Lavanderia" : clientName || "Host"} admin={admin} onCreateOrder={onCreateOrder} />
       <div className="border border-gray-200 rounded-2xl p-4 mb-4">
         <div className="text-sm font-bold text-gray-900 mb-1">Calendari iCal</div>
         <p className="text-xs text-gray-500 mb-3">Se usi un channel manager basta il suo link di esportazione iCal: contiene tutte le prenotazioni, anche quelle dirette. Altrimenti aggiungi un link per ogni portale. Ogni check-out crea una pulizia, senza doppioni.</p>
@@ -1277,7 +1434,7 @@ function AddApartmentForm({ title, onSave, onCancel }) {
   );
 }
 
-export function GuidaHostScreen({ client }) {
+export function GuidaHostScreen({ client, admin }) {
   const s = P.usePulizie();
   const myApts = s.apartments.filter((a) => a.clientId === client.id && !a.guidaOff);
   const single = myApts.length === 1;
@@ -1353,7 +1510,8 @@ export function GuidaHostScreen({ client }) {
   };
   const back = () => setPage(null);
 
-  const videoLimits = { used: P.videosUsed(s, client.id, editing?.item?.id), max: s.settings.videoMaxPerClient, maxMb: s.settings.videoMaxMb, aptId };
+  const lim = P.videoLimitsOf(s, apt);
+  const videoLimits = { used: P.videosUsed(s, aptId, editing?.item?.id), max: lim.max, maxMb: lim.maxMb, aptId };
   if (editing) return <EditItem kind={editing.kind} item={editing.item} guide={g} onSave={save} onClose={() => setEditing(null)} videoLimits={videoLimits} />;
 
   if (page === "qr") {
@@ -1490,6 +1648,21 @@ export function GuidaHostScreen({ client }) {
           <button onClick={() => setPage("qr")} className="flex-1 bg-white/15 rounded-xl py-2.5 text-sm font-semibold flex items-center justify-center gap-2"><QrCode size={15} /> QR code</button>
         </div>
       </div>
+
+      {admin && (
+        <div className="border border-gray-900 rounded-2xl p-4 mb-5">
+          <div className="text-sm font-bold text-gray-900 mb-1">Video di questa guida (solo lavanderia)</div>
+          <div className="grid grid-cols-2 gap-2 text-xs text-gray-600">
+            <label>Video massimi
+              <Input type="number" min="0" inputMode="numeric" value={lim.max} onChange={(e) => P.updateApartment(aptId, { info: { ...(apt.info || {}), videoMax: Math.max(0, parseInt(e.target.value, 10) || 0) } })} />
+            </label>
+            <label>MB per video
+              <Input type="number" min="10" inputMode="numeric" value={lim.maxMb} onChange={(e) => P.updateApartment(aptId, { info: { ...(apt.info || {}), videoMaxMb: Math.max(10, parseInt(e.target.value, 10) || 10) } })} />
+            </label>
+          </div>
+          <p className="text-[11px] text-gray-500 mt-1">Caricati: {P.videosUsed(s, aptId)} di {lim.max}. 50 MB bastano per circa 1 minuto in 720p; oltre il limite l'host può usare link YouTube.</p>
+        </div>
+      )}
 
       {newReq.length > 0 && (
         <button onClick={() => setPage("richieste")} className="w-full border border-amber-200 bg-amber-50 rounded-2xl p-3.5 mb-5 flex items-center gap-3 text-left">
@@ -1765,7 +1938,13 @@ export function AddettaView({ cleanerId, onLogout }) {
         {open.note && (
           <div className="border border-amber-200 bg-amber-50 rounded-2xl p-4 mb-3 text-sm text-amber-800"><span className="font-bold">Nota dell'host:</span> {open.note}</div>
         )}
-        <GuestsKitsBox c={open} apt={a} />
+        {(open.report || {}).invAsk && open.status !== "fatta" && (
+          <div className="border-2 border-blue-500 bg-blue-50 rounded-2xl p-4 mb-3">
+            <div className="text-sm font-bold text-blue-900 flex items-center gap-2"><Package size={15} /> Stanno finendo i kit: fai l'inventario</div>
+            <p className="text-xs text-blue-900 mt-1">Conta pezzo per pezzo la biancheria pulita in casa (pulsante in fondo). La lavanderia prepara quello che manca e lo consegna al prossimo check-out.</p>
+          </div>
+        )}
+        <BedsBox c={open} apt={a} />
         {P.flatMin(a) != null && open.status !== "fatta" && (
           <div className="text-xs text-gray-700 bg-gray-50 rounded-xl px-3 py-2 mb-3 flex items-center gap-2"><Clock size={13} /> Tempo previsto: {P.hm(P.flatMin(a))} a forfait</div>
         )}
@@ -1790,7 +1969,7 @@ export function AddettaView({ cleanerId, onLogout }) {
             {all ? "Segna come fatta" : `Completa la checklist (${done}/${s.checklist.length})`}
           </button>
         )}
-        <KitStockBox apt={a} byName={me?.name || "Addetta"} />
+        <KitPanel apt={a} byName={me?.name || "Addetta"} />
         {finishing && <CompleteSheet cleaning={open} cleanerId={cleanerId} onClose={() => setFinishing(false)} />}
       </div>
     );
@@ -1909,6 +2088,8 @@ function longDay(iso) {
 }
 
 function TurniCalendar({ cleanings: allCleanings, apt, onOpen, variant = "addetta", cleanerName, meId }) {
+  const ps = P.usePulizie();
+  const kitOfApt = (a) => P.kitOf(ps, a?.clientId);
   const cleanings = allCleanings.filter((c) => c.status !== "annullata");
   const today = P.todayISO();
   const [mode, setMode] = useState("giorno");
@@ -2037,7 +2218,8 @@ function TurniCalendar({ cleanings: allCleanings, apt, onOpen, variant = "addett
                 <div className="flex-1 min-w-0 border-l border-gray-200 pl-3">
                   <div className={`font-bold ${done ? "text-gray-400" : "text-gray-900"}`}>{a.name}</div>
                   <div className="text-xs text-gray-500 truncate">{a.address}</div>
-                  <div className={`text-xs mt-0.5 font-semibold ${c.guests || P.kitsUsed(c) != null ? "text-gray-700" : "text-gray-400"}`}>{guestsKitsText(c)}</div>
+                  <div className={`text-xs mt-0.5 font-semibold ${c.guests || (c.report || {}).beds ? "text-gray-700" : "text-gray-400"}`}>{guestsKitsText(c, a, kitOfApt(a))}</div>
+                  {(c.report || {}).invAsk && !done ? <div className="mt-1"><span className="text-[11px] font-bold bg-blue-100 text-blue-800 rounded-full px-2 py-0.5">Fai l'inventario</span></div> : null}
                   {done && ((c.report || {}).extraMin || (c.report || {}).damages) ? <div className="mt-1"><span className="text-[11px] font-bold bg-amber-100 text-amber-800 rounded-full px-2 py-0.5">{(c.report || {}).damages ? "Danni segnalati" : "Straordinario"}</span></div> : null}
                   {variant === "gestione" && !done && (
                     c.cleanerId ? (

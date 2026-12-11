@@ -32,6 +32,8 @@ create table if not exists pz_services (
   pulizie boolean not null default false,
   guida boolean not null default false
 );
+-- (aggiornamento dic 2026) kit di biancheria del cliente: {"target":4,"oddExtra":true,"comp":{"<id capo>":{"name":..,"d":2,"s":0,"g":0,"c":0}}}
+alter table pz_services add column if not exists kit jsonb not null default '{}'::jsonb;
 
 create table if not exists pz_cleaners (
   id text primary key default gen_random_uuid()::text,
@@ -152,6 +154,8 @@ create table if not exists pz_notifications (
   created_at timestamptz not null default now()
 );
 create index if not exists pz_notifications_recipient on pz_notifications(recipient);
+-- (aggiornamento dic 2026) a cosa si riferisce la notifica, per il pulsante "Vai": cleaning:<id> | apt:<id>
+alter table pz_notifications add column if not exists ref text not null default '';
 
 create table if not exists pz_guides (
   apartment_id text primary key references pz_apartments(id) on delete cascade,
@@ -160,15 +164,23 @@ create table if not exists pz_guides (
 );
 
 -- (aggiornamento dic 2026) kit di biancheria in casa del cliente: controlli inventario e consegne
+-- kind: inventario (pezzi contati in casa), consegna (pezzi portati), richiesta (consegna da fare: pezzi mancanti, entro "due")
 create table if not exists pz_kit_events (
   id text primary key default gen_random_uuid()::text,
   apartment_id text not null references pz_apartments(id) on delete cascade,
-  kind text not null check (kind in ('inventario', 'consegna')),
-  qty int not null,
+  kind text not null,
+  items jsonb not null default '{}'::jsonb,
+  due date,
+  status text not null default '',
   by_name text not null default '',
   note text not null default '',
   created_at timestamptz not null default now()
 );
+alter table pz_kit_events add column if not exists items jsonb not null default '{}'::jsonb;
+alter table pz_kit_events add column if not exists due date;
+alter table pz_kit_events add column if not exists status text not null default '';
+alter table pz_kit_events drop column if exists qty;
+alter table pz_kit_events drop constraint if exists pz_kit_events_kind_check;
 create index if not exists pz_kit_events_apt on pz_kit_events(apartment_id);
 
 create table if not exists pz_requests (
@@ -219,9 +231,11 @@ begin
       new.pulizie_off := old.pulizie_off;
       new.guida_off := old.guida_off;
       -- le ore a forfait le decide la lavanderia
-      new.info := jsonb_set(coalesce(new.info, '{}'::jsonb), '{hoursFlat}', coalesce(old.info -> 'hoursFlat', 'null'::jsonb));
+      -- ore a forfait e limiti dei video li decide la lavanderia
+      new.info := (coalesce(new.info, '{}'::jsonb) - 'hoursFlat' - 'videoMax' - 'videoMaxMb')
+        || jsonb_strip_nulls(jsonb_build_object('hoursFlat', old.info -> 'hoursFlat', 'videoMax', old.info -> 'videoMax', 'videoMaxMb', old.info -> 'videoMaxMb'));
     else
-      new.info := coalesce(new.info, '{}'::jsonb) - 'hoursFlat';
+      new.info := coalesce(new.info, '{}'::jsonb) - 'hoursFlat' - 'videoMax' - 'videoMaxMb';
       new.price := 0;
       new.pulizie_off := false;
       new.guida_off := false;
@@ -397,7 +411,11 @@ create policy pz_kit_read on pz_kit_events for select to authenticated
   using (pz_is_staff() or apartment_id in (select pz_my_apartment_ids()) or apartment_id in (select pz_my_cleaner_apartment_ids()));
 create policy pz_kit_insert on pz_kit_events for insert to authenticated
   with check (pz_is_staff()
-    or (kind = 'inventario' and (apartment_id in (select pz_my_apartment_ids()) or apartment_id in (select pz_my_cleaner_apartment_ids()))));
+    or (kind in ('inventario', 'richiesta') and (apartment_id in (select pz_my_apartment_ids()) or apartment_id in (select pz_my_cleaner_apartment_ids()))));
+-- un inventario nuovo sostituisce la richiesta aperta (la segna annullata)
+create policy pz_kit_update on pz_kit_events for update to authenticated
+  using (kind = 'richiesta' and (apartment_id in (select pz_my_apartment_ids()) or apartment_id in (select pz_my_cleaner_apartment_ids())))
+  with check (kind = 'richiesta' and status in ('aperta', 'annullata'));
 create policy pz_kit_staff on pz_kit_events for all to authenticated using (pz_is_staff()) with check (pz_is_staff());
 
 -- Dati aziendali e fatture: solo la lavanderia

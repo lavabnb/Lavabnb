@@ -13,8 +13,8 @@ function iso(offsetDays) {
 // Identificativi unici (gli stessi vengono salvati nel database)
 const nextId = () => (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `id-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
-function withNotify(s, to, kind, text) {
-  return { ...s, notifications: [{ id: nextId("n"), to, kind, text, date: new Date().toISOString(), read: false }, ...s.notifications] };
+function withNotify(s, to, kind, text, ref = "") {
+  return { ...s, notifications: [{ id: nextId("n"), to, kind, text, ref, date: new Date().toISOString(), read: false }, ...s.notifications] };
 }
 // Assegnazione automatica: addetta preferita se libera a quell'ora, altrimenti l'addetta con meno pulizie quel giorno
 function pickCleaner(s, apt, date, time) {
@@ -45,7 +45,14 @@ function demoState() {
   return {
   // Servizi sbloccati dalla lavanderia per ogni cliente
   services: {
-    1: { pulizie: true, guida: true },
+    1: { pulizie: true, guida: true, kit: { target: 4, oddExtra: true, comp: {
+      1: { name: "Lenzuolo matrimoniale", d: 2, s: 0, g: 0, c: 0 },
+      2: { name: "Lenzuolo singolo", d: 0, s: 2, g: 0, c: 0 },
+      3: { name: "Federa", d: 2, s: 1, g: 0, c: 0 },
+      4: { name: "Asciugamano viso", d: 0, s: 0, g: 1, c: 0 },
+      5: { name: "Telo doccia", d: 0, s: 0, g: 1, c: 0 },
+      6: { name: "Tappetino bagno", d: 0, s: 0, g: 0, c: 1 },
+    } } },
     2: { pulizie: false, guida: false },
   },
   // Impostazioni generali del servizio (decise dalla lavanderia)
@@ -67,8 +74,8 @@ function demoState() {
   notifications: [
     { id: "n-1", to: "cleaner:cl-1", kind: "turno", text: "Nuova pulizia assegnata: App. Mestre", date: new Date(Date.now() - 36e5 * 3).toISOString(), read: false },
     { id: "n-2", to: "cleaner:cl-1", kind: "mancia", text: "Un ospite di App. Mestre ha aperto il tuo link PayPal per lasciarti una mancia", date: new Date(Date.now() - 36e5 * 20).toISOString(), read: false },
-    { id: "n-4", to: "admin", kind: "fatta", text: "Pulizia fatta: App. Mestre da Maria Rossi · 2h 30m forfait + 45 min extra (Cucina molto sporca, forno da sgrassare) · 4 kit usati · Danni: Macchia di vino sul divano", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
-    { id: "n-5", to: "client:1", kind: "segnalazione", text: "Pulizia di App. Mestre: Maria Rossi ha segnalato 45 min di lavoro straordinario (Cucina molto sporca, forno da sgrassare). Danni/problemi: Macchia di vino sul divano. Se vuoi puoi addebitare i costi all'ospite.", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
+    { id: "n-4", to: "admin", kind: "fatta", ref: "cleaning:c-4", text: "App. Mestre: straordinario di 45 min e danni segnalati", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
+    { id: "n-5", to: "client:1", kind: "segnalazione", ref: "cleaning:c-4", text: "App. Mestre: straordinario di 45 min e danni segnalati", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
     { id: "n-3", to: "cleaner:cl-1", kind: "voto", text: "B&B Casa Marina ti ha dato 4 stelle", date: new Date(Date.now() - 864e5 * 31).toISOString(), read: true },
   ],
   // Valutazioni periodiche dell'host sull'addetta (una ogni "reviewEvery" pulizie)
@@ -102,7 +109,7 @@ function demoState() {
       checkoutTime: "10:00", cleaningFrom: "10:00", cleaningTo: "13:00",
       kit: "2 lenzuola matrimoniali, 4 asciugamani, 2 teli doccia", autoOrder: true,
       preferredCleanerId: "cl-1", price: 45,
-      info: { hoursFlat: 2.5, lat: 45.4919, lng: 12.2425 },
+      info: { hoursFlat: 2.5, lat: 45.4919, lng: 12.2425, beds: { double: 1, single: 2, confirmed: true } },
     },
     {
       id: "apt-2", clientId: 1, addressId: "2", pulizieOff: false, guidaOff: false, name: "App. Mira", address: "Via Nazionale 40, Mira",
@@ -118,7 +125,7 @@ function demoState() {
     { id: "c-1", apartmentId: "apt-1", date: iso(-9), time: "10:00", source: "Airbnb", cleanerId: "cl-1", status: "fatta", durationMin: 95 },
     { id: "c-2", apartmentId: "apt-2", date: iso(-6), time: "11:00", source: "Booking", cleanerId: "cl-2", status: "fatta", durationMin: 80 },
     { id: "c-3", apartmentId: "apt-1", date: iso(-4), time: "10:00", source: "Airbnb", cleanerId: "cl-1", status: "fatta", durationMin: 105 },
-    { id: "c-4", apartmentId: "apt-1", date: iso(-2), time: "10:00", source: "Booking", cleanerId: "cl-1", status: "fatta", guests: 3, endedAt: new Date(Date.now() - 864e5 * 2).toISOString(), report: { kits: 4, extraMin: 45, extraNote: "Cucina molto sporca, forno da sgrassare", damages: "Macchia di vino sul divano", by: "cl-1" } },
+    { id: "c-4", apartmentId: "apt-1", date: iso(-2), time: "10:00", source: "Booking", cleanerId: "cl-1", status: "fatta", guests: 3, endedAt: new Date(Date.now() - 864e5 * 2).toISOString(), report: { beds: { d: 1, s: 2 }, towels: 3, extraMin: 45, extraNote: "Cucina molto sporca, forno da sgrassare", damages: "Macchia di vino sul divano", by: "cl-1" } },
     { id: "c-5", apartmentId: "apt-2", date: iso(-1), time: "11:00", source: "Airbnb", cleanerId: "cl-2", status: "fatta", durationMin: 75 },
     { id: "c-6", apartmentId: "apt-1", date: iso(0), time: "10:00", source: "Airbnb", guests: 3, cleanerId: "cl-1", assignedBy: "preferita", helpers: [{ cleanerId: "cl-2", reason: "Pulizia profonda" }], status: "assegnata", checklist: {} },
     { id: "c-7", apartmentId: "apt-2", date: iso(2), time: "11:00", source: "Airbnb", guests: 2, cleanerId: "cl-2", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
@@ -165,9 +172,7 @@ function demoState() {
     },
   },
   kitEvents: [
-    { id: "k-1", apartmentId: "apt-1", kind: "inventario", qty: 10, by: "Maria Rossi", at: new Date(Date.now() - 864e5 * 3).toISOString() },
-    { id: "k-2", apartmentId: "apt-1", kind: "consegna", qty: 4, by: "Lavanderia", at: new Date(Date.now() - 864e5 * 1).toISOString() },
-    { id: "k-3", apartmentId: "apt-2", kind: "inventario", qty: 6, by: "Anna Bianchi", at: new Date(Date.now() - 864e5 * 10).toISOString() },
+    { id: "k-1", apartmentId: "apt-1", kind: "inventario", items: { 1: 8, 2: 10, 3: 18, 4: 16, 5: 16, 6: 4 }, by: "Maria Rossi", at: new Date(Date.now() - 864e5 * 3).toISOString() },
   ],
   requests: [
     { id: "r-1", apartmentId: "apt-1", type: "segnalazione", text: "La lampadina del bagno non funziona", createdAt: new Date(Date.now() - 36e5 * 5).toISOString(), status: "nuova" },
@@ -532,10 +537,6 @@ export function toggleChecklist(cleaningId, idx) {
 // ---------- Kit, ore a forfait, posizione ----------
 const dmy = (d) => String(d || "").split("-").reverse().slice(0, 2).join("/");
 export function hm(min) { const h = Math.floor((min || 0) / 60), m = (min || 0) % 60; return h ? `${h}h${m ? ` ${String(m).padStart(2, "0")}m` : ""}` : `${m} min`; }
-// Un kit per ospite; con ospiti dispari si arrotonda al numero pari successivo (letti matrimoniali)
-export function kitsFor(guests) { const g = Number(guests) || 0; return g ? g + (g % 2) : null; }
-// Kit usati da una pulizia: quelli indicati dall'addetta, altrimenti calcolati dagli ospiti
-export function kitsUsed(c) { const r = c.report || {}; return r.kits != null && r.kits !== "" ? Number(r.kits) : kitsFor(c.guests); }
 // Ore a forfait dell'appartamento, in minuti (null se non impostate)
 export function flatMin(apt) { const h = Number(apt?.info?.hoursFlat); return h > 0 ? Math.round(h * 60) : null; }
 // Link per aprire la posizione: punto GPS > link di Google Maps > indirizzo
@@ -546,53 +547,194 @@ export function mapsHref(apt) {
   if ((apt?.address || "").trim()) return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(apt.address)}`;
   return null;
 }
-// Kit puliti in casa: ultimo controllo inventario + consegne successive − kit usati dalle pulizie fatte dopo
-export function kitStock(s, apartmentId) {
-  const ev = (s.kitEvents || []).filter((k) => k.apartmentId === apartmentId).sort((a, b) => String(a.at).localeCompare(String(b.at)));
-  const inv = [...ev].reverse().find((k) => k.kind === "inventario");
-  const since = inv ? String(inv.at) : "";
-  const delivered = ev.filter((k) => k.kind === "consegna" && String(k.at) > since).reduce((t, k) => t + (Number(k.qty) || 0), 0);
-  const doneAfter = s.cleanings.filter((c) => c.apartmentId === apartmentId && c.status === "fatta" && String(c.endedAt || `${c.date}T23:59`) > since);
-  const used = doneAfter.reduce((t, c) => t + (kitsUsed(c) || 0), 0);
-  const unknown = doneAfter.filter((c) => kitsUsed(c) == null).length;
-  if (!inv && !delivered && !used) return { count: null, inventory: null, delivered: 0, used: 0, unknown };
-  return { count: (inv ? Number(inv.qty) : 0) + delivered - used, inventory: inv || null, delivered, used, unknown };
+
+// ---------- Letti, kit di biancheria e scorte in casa ----------
+// Composizione standard (modificabile dalla lavanderia per ogni cliente), per pezzo del catalogo:
+//   d = per ogni letto matrimoniale preparato, s = per ogni letto singolo, g = per ogni ospite (bagno), c = una volta a pulizia
+export function defaultKit(catalog = []) {
+  const find = (re) => catalog.find((it) => re.test(it.name || ""));
+  const comp = {};
+  const put = (it, f) => { if (it) comp[it.id] = { name: it.name, d: 0, s: 0, g: 0, c: 0, ...(comp[it.id] || {}), ...f }; };
+  put(find(/lenzuol.*matrim/i), { d: 2 });
+  put(find(/lenzuol.*singol/i), { s: 2 });
+  put(find(/federa/i), { d: 2, s: 1 });
+  put(find(/asciugaman.*viso|viso/i), { g: 1 });
+  put(find(/telo.*(doccia|bagno)|telo/i), { g: 1 });
+  put(find(/tappetin|scendibagno/i), { c: 1 });
+  return { target: 4, oddExtra: true, comp };
 }
-export function addKitEvent(apartmentId, kind, qty, by, note = "") {
+export function kitOf(s, clientId) { return s.services[clientId]?.kit || null; }
+export function setKitSettings(clientId, kit) {
+  update((s) => ({ ...s, services: { ...s.services, [clientId]: { ...(s.services[clientId] || {}), kit } } }));
+}
+export function bedsOf(apt) { const b = apt?.info?.beds; return b && (b.double != null || b.single != null) ? { double: Number(b.double) || 0, single: Number(b.single) || 0 } : null; }
+export function setBeds(aptId, beds) {
+  const apt = state.apartments.find((a) => a.id === aptId);
+  updateApartment(aptId, { info: { ...(apt?.info || {}), beds } });
+}
+// Letti da preparare per N ospiti: prima i matrimoniali (2 posti), poi i singoli.
+// Con "ospiti dispari → letto in più" si prepara un posto in più (es. 3 ospiti con 1 matrimoniale + 2 singoli → tutti e 3 i letti).
+export function bedsFor(guests, beds, oddExtra = true) {
+  const g = Number(guests) || 0;
+  if (!g || !beds) return null;
+  const cap = beds.double * 2 + beds.single;
+  let places = oddExtra && g % 2 ? g + 1 : g;
+  places = Math.min(places, cap);
+  let d = Math.min(beds.double, Math.floor(places / 2));
+  let rem = places - d * 2;
+  let sg = Math.min(beds.single, rem);
+  if (rem > sg && d < beds.double) { d++; }
+  return { d, s: sg, over: g > cap, cap };
+}
+// Pezzi per una pulizia: dai letti preparati (indicati dall'addetta o calcolati dagli ospiti) + set bagno per ospite
+export function piecesFor(c, apt, kit) {
+  if (!kit) return null;
+  const r = c.report || {};
+  const beds = bedsOf(apt);
+  const b = r.beds || bedsFor(c.guests, beds, kit.oddExtra);
+  const towels = r.towels != null ? Number(r.towels) : Number(c.guests) || null;
+  if (!b || towels == null) return null;
+  const out = {};
+  Object.entries(kit.comp || {}).forEach(([id, x]) => {
+    const n = (x.d || 0) * b.d + (x.s || 0) * b.s + (x.g || 0) * towels + (x.c || 0);
+    if (n) out[id] = n;
+  });
+  return out;
+}
+// Un "kit" = cambio completo dell'appartamento pieno (tutti i letti + bagno per tutti i posti letto)
+export function fullKit(apt, kit) {
+  const beds = bedsOf(apt);
+  if (!kit || !beds) return null;
+  const cap = beds.double * 2 + beds.single;
+  const out = {};
+  Object.entries(kit.comp || {}).forEach(([id, x]) => {
+    const n = (x.d || 0) * beds.double + (x.s || 0) * beds.single + (x.g || 0) * cap + (x.c || 0);
+    if (n) out[id] = n;
+  });
+  return Object.keys(out).length ? out : null;
+}
+const kitsIn = (stock, full) => Math.min(...Object.keys(full).map((id) => (stock[id] || 0) / full[id]));
+// Situazione dei kit in casa: scorte pezzo per pezzo, kit equivalenti, previsione sulle prossime pulizie
+export function kitStatus(s, apt) {
+  const kit = kitOf(s, apt.clientId);
+  const full = fullKit(apt, kit);
+  const ev = (s.kitEvents || []).filter((k) => k.apartmentId === apt.id).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const inv = [...ev].reverse().find((k) => k.kind === "inventario");
+  const request = [...ev].reverse().find((k) => k.kind === "richiesta" && k.status !== "fatta" && k.status !== "annullata") || null;
+  if (!full) return { ready: false, missingBeds: !bedsOf(apt), missingKit: !kit, inventory: inv || null, request };
+  const since = inv ? String(inv.at) : "";
+  const stock = {};
+  Object.keys(full).forEach((id) => { stock[id] = inv ? Number((inv.items || {})[id]) || 0 : 0; });
+  ev.filter((k) => k.kind === "consegna" && String(k.at) > since).forEach((k) => Object.entries(k.items || {}).forEach(([id, n]) => { stock[id] = (stock[id] || 0) + (Number(n) || 0); }));
+  let unknown = 0;
+  s.cleanings.filter((c) => c.apartmentId === apt.id && c.status === "fatta" && String(c.endedAt || `${c.date}T23:59`) > since).forEach((c) => {
+    const p = piecesFor(c, apt, kit);
+    if (!p) { unknown++; return; }
+    Object.entries(p).forEach(([id, n]) => { stock[id] = (stock[id] || 0) - n; });
+  });
+  const known = !!inv || ev.some((k) => k.kind === "consegna");
+  // Previsione: quante prossime prenotazioni copre la scorta (ospiti non indicati = appartamento pieno, stima prudente)
+  const run = { ...stock };
+  const beds = bedsOf(apt);
+  const cap = beds.double * 2 + beds.single;
+  const forecast = [];
+  let lowAt = null;
+  s.cleanings.filter((c) => c.apartmentId === apt.id && !["fatta", "annullata"].includes(c.status)).sort((a, b) => a.date.localeCompare(b.date)).forEach((c) => {
+    const est = !c.guests;
+    const p = piecesFor(est ? { ...c, guests: cap } : c, apt, kit) || {};
+    Object.entries(p).forEach(([id, n]) => { run[id] = (run[id] || 0) - n; });
+    const left = kitsIn(run, full);
+    forecast.push({ cleaning: c, kitsLeft: left, estimate: est });
+    if (!lowAt && known && left <= 1) lowAt = c;
+  });
+  if (!known && forecast.length) lowAt = forecast[0].cleaning; // mai contati: inventario alla prossima pulizia
+  const covered = forecast.filter((f) => f.kitsLeft >= 0).length;
+  return { ready: true, kit, full, stock, kits: known ? kitsIn(stock, full) : null, inventory: inv || null, unknown, forecast, covered, lowAt, request, known };
+}
+// Mancanti per arrivare al numero di kit stabilito (es. 4), pezzo per pezzo
+export function missingFor(apt, kit, counted) {
+  const full = fullKit(apt, kit);
+  if (!full) return {};
+  const out = {};
+  Object.entries(full).forEach(([id, n]) => { const m = (kit.target || 4) * n - (Number(counted[id]) || 0); if (m > 0) out[id] = m; });
+  return out;
+}
+// Prossimo check-out dopo oggi (la pulizia di oggi è quella in cui si fa l'inventario)
+const nextCheckout = (s, aptId) => s.cleanings.filter((c) => c.apartmentId === aptId && !["fatta", "annullata"].includes(c.status) && c.date > iso(0)).sort((a, b) => a.date.localeCompare(b.date))[0];
+// Inventario pezzo per pezzo (addetta o host): calcola cosa manca e programma la consegna al prossimo check-out
+export function saveInventory(aptId, items, byName) {
   update((s) => {
-    let n = { ...s, kitEvents: [...(s.kitEvents || []), { id: nextId(), apartmentId, kind, qty: Number(qty) || 0, by, note, at: new Date().toISOString() }] };
-    const apt = s.apartments.find((a) => a.id === apartmentId);
-    if (kind === "inventario") n = withNotify(n, "admin", "kit", `Inventario kit ${apt?.name || ""}: ${qty} kit in casa (controllato da ${by})`);
+    const apt = s.apartments.find((a) => a.id === aptId);
+    const kit = kitOf(s, apt?.clientId);
+    const now = new Date().toISOString();
+    let n = { ...s, kitEvents: [...(s.kitEvents || []), { id: nextId(), apartmentId: aptId, kind: "inventario", items, by: byName, at: now }] };
+    // Una richiesta aperta vecchia viene sostituita da quella nuova
+    n.kitEvents = n.kitEvents.map((k) => (k.apartmentId === aptId && k.kind === "richiesta" && !["fatta", "annullata"].includes(k.status) ? { ...k, status: "annullata" } : k));
+    // Inventario fatto: tolgo la richiesta dalle pulizie
+    n.cleanings = n.cleanings.map((c) => (c.apartmentId === aptId && (c.report || {}).invAsk && c.status !== "fatta" ? { ...c, report: { ...(c.report || {}), invAsk: false, invDone: true } } : c));
+    const miss = missingFor(apt, kit, items);
+    const pieces = Object.values(miss).reduce((t, x) => t + x, 0);
+    if (pieces > 0) {
+      const next = nextCheckout(n, aptId);
+      const req = { id: nextId(), apartmentId: aptId, kind: "richiesta", items: miss, due: next ? next.date : null, status: "aperta", by: byName, at: new Date(Date.now() + 1).toISOString() };
+      n.kitEvents = [...n.kitEvents, req];
+      n = withNotify(n, "admin", "kit", `Consegna kit da preparare · ${apt?.name || ""}${next ? ` · entro il ${dmy(next.date)}` : ""} (${pieces} pezzi)`, `apt:${aptId}`);
+    } else {
+      n = withNotify(n, "admin", "kit", `Inventario fatto · ${apt?.name || ""}: kit completi, nessuna consegna`, `apt:${aptId}`);
+    }
     return n;
   });
 }
-// Fine pulizia: l'addetta indica kit usati ed eventuale lavoro straordinario (tempo extra motivato) e danni.
-// Arriva una notifica alla lavanderia con le ore; all'host solo se ci sono extra o danni (per addebitarli all'ospite).
-export function completeCleaning(cleaningId, { kits = null, extraMin = 0, extraNote = "", damages = "", by = null } = {}) {
+// La lavanderia segna la consegna: i pezzi entrano nella scorta
+export function markKitDelivered(requestId) {
+  update((s) => {
+    const r = (s.kitEvents || []).find((k) => k.id === requestId);
+    if (!r) return s;
+    return { ...s, kitEvents: [...s.kitEvents.map((k) => (k.id === requestId ? { ...k, status: "fatta" } : k)), { id: nextId(), apartmentId: r.apartmentId, kind: "consegna", items: r.items, by: "Lavanderia", at: new Date().toISOString() }] };
+  });
+}
+export function addKitDelivery(aptId, items) {
+  update((s) => ({ ...s, kitEvents: [...(s.kitEvents || []), { id: nextId(), apartmentId: aptId, kind: "consegna", items, by: "Lavanderia", at: new Date().toISOString() }] }));
+}
+// Controllo automatico (gira quando si apre l'app): alla pulizia dopo la quale resterebbe 1 kit o meno
+// si chiede all'addetta l'inventario pezzo per pezzo e si avvisa la lavanderia.
+export function runKitPlanner() {
+  if (!state.loaded) return;
+  const todo = [];
+  state.apartments.forEach((apt) => {
+    if (!state.services[apt.clientId]?.pulizie || apt.pulizieOff) return;
+    const st = kitStatus(state, apt);
+    if (!st.ready || !st.lowAt || st.request) return;
+    const c = st.lowAt;
+    if ((c.report || {}).invAsk || (c.report || {}).invDone) return;
+    todo.push({ apt, c, kits: st.forecast.find((f) => f.cleaning.id === c.id)?.kitsLeft });
+  });
+  if (!todo.length) return;
+  update((s) => {
+    let n = s;
+    todo.forEach(({ apt, c }) => {
+      n = { ...n, cleanings: n.cleanings.map((x) => (x.id === c.id ? { ...x, report: { ...(x.report || {}), invAsk: true } } : x)) };
+      if (c.cleanerId) n = withNotify(n, `cleaner:${c.cleanerId}`, "turno", `${apt.name} ${dmy(c.date)}: stanno finendo i kit, alla pulizia fai l'inventario pezzo per pezzo`, `cleaning:${c.id}`);
+      n = withNotify(n, "admin", "kit", `Kit quasi finiti · ${apt.name}: inventario richiesto alla pulizia del ${dmy(c.date)}`, `apt:${apt.id}`);
+    });
+    return n;
+  });
+}
+
+// Fine pulizia: l'addetta indica letti preparati e set bagno, l'eventuale lavoro straordinario (tempo extra motivato) e i danni.
+// La lavanderia e l'host ricevono un avviso breve solo se ci sono straordinari o segnalazioni.
+export function completeCleaning(cleaningId, { beds = null, towels = null, extraMin = 0, extraNote = "", damages = "", by = null } = {}) {
   update((s) => {
     const c0 = s.cleanings.find((c) => c.id === cleaningId);
     if (!c0) return s;
     const apt = s.apartments.find((a) => a.id === c0.apartmentId);
-    const who = s.cleaners.find((x) => x.id === (by || c0.cleanerId))?.name || "L'addetta";
-    const report = { kits: kits === "" ? null : kits, extraMin: Number(extraMin) || 0, extraNote: extraNote.trim(), damages: damages.trim(), by: by || c0.cleanerId };
+    const report = { ...(c0.report || {}), beds, towels, extraMin: Number(extraMin) || 0, extraNote: extraNote.trim(), damages: damages.trim(), by: by || c0.cleanerId };
     let n = { ...s, cleanings: s.cleanings.map((c) => (c.id === cleaningId ? { ...c, status: "fatta", endedAt: new Date().toISOString(), report } : c)) };
-    const flat = flatMin(apt);
-    const k = kitsUsed({ ...c0, report });
-    const parts = [
-      flat != null ? `${hm(flat)} forfait` : "forfait non impostato",
-      report.extraMin ? `+ ${hm(report.extraMin)} extra (${report.extraNote || "senza motivo"})` : "",
-      k != null ? `· ${k} kit usati` : "",
-      report.damages ? `· Danni: ${report.damages}` : "",
-    ].filter(Boolean).join(" ");
-    n = withNotify(n, "admin", "fatta", `Pulizia fatta: ${apt?.name || ""} (${dmy(c0.date)}) da ${who} · ${parts}`);
-    if (report.extraMin || report.damages) {
-      const txt = [
-        `Pulizia di ${apt?.name || ""} del ${dmy(c0.date)}:`,
-        report.extraMin ? `${who} ha segnalato ${hm(report.extraMin)} di lavoro straordinario (${report.extraNote}).` : "",
-        report.damages ? `Danni/problemi: ${report.damages}.` : "",
-        "Se vuoi puoi addebitare i costi all'ospite.",
-      ].filter(Boolean).join(" ");
-      n = withNotify(n, `client:${apt?.clientId}`, "segnalazione", txt);
+    const bits = [report.extraMin ? `straordinario di ${hm(report.extraMin)}` : "", report.damages ? "danni segnalati" : ""].filter(Boolean);
+    if (bits.length) {
+      const txt = `${apt?.name || ""} ${dmy(c0.date)}: ${bits.join(" e ")}`;
+      n = withNotify(n, "admin", "fatta", txt, `cleaning:${cleaningId}`);
+      n = withNotify(n, `client:${apt?.clientId}`, "segnalazione", txt, `cleaning:${cleaningId}`);
     }
     return n;
   });
@@ -682,9 +824,13 @@ export function lastCleanerFor(s, apartmentId) {
 export const todayISO = () => iso(0);
 
 // Video già caricati da un cliente in tutte le sue guide (escluso l'elemento che sta modificando)
-export function videosUsed(s, clientId, excludeSectionId) {
-  const apts = s.apartments.filter((a) => a.clientId === clientId).map((a) => a.id);
-  return apts.reduce((t, id) => t + ((s.guides[id]?.sections) || []).filter((x) => x.videoFile && x.id !== excludeSectionId).length, 0);
+export function videosUsed(s, aptId, excludeSectionId) {
+  return ((s.guides[aptId]?.sections) || []).filter((x) => x.videoFile && x.id !== excludeSectionId).length;
+}
+// Limiti dei video per la guida di un appartamento (impostati dalla lavanderia; altrimenti 2 video da 50 MB)
+export function videoLimitsOf(s, apt) {
+  const i = apt?.info || {};
+  return { max: i.videoMax ?? s.settings.videoMaxPerClient ?? 2, maxMb: i.videoMaxMb ?? s.settings.videoMaxMb ?? 50 };
 }
 
 // Account addetta: nell'app vera lo dice il database (pz_whoami); nell'anteprima si usa l'email

@@ -22,6 +22,7 @@ import {
   X,
   Sparkles,
   BookOpen,
+  Search,
 } from "lucide-react";
 import * as api from "./api";
 import BiancheriaRfidScreen, { RfidNavIcon } from "./rfid/BiancheriaRfidScreen.jsx";
@@ -48,6 +49,7 @@ import {
   loadGuest,
   refreshIfIdle,
   syncFromAddresses,
+  runKitPlanner,
 } from "./pulizie/pulizieStore";
 
 // ---------- Date helpers ----------
@@ -372,19 +374,39 @@ function OrderItemRow({ item, price, qty, onChange }) {
 
 // ================= CLIENTI (lato Lavanderia) =================
 function ClientiListScreen({ clients, orders, onOpen }) {
+  const [q, setQ] = useState("");
+  const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const shown = q.trim() ? clients.filter((c) => norm(`${c.name} ${c.email || ""} ${c.phone || ""}`).includes(norm(q.trim()))) : clients;
   return (
     <div className="px-6 pt-5">
       <ScreenHeader title="Clienti" subtitle="Gestisci i listini concordati con ogni cliente" />
-      <p className="text-xs text-gray-400 mb-5">
+      <p className="text-xs text-gray-400 mb-3">
         I clienti compaiono qui automaticamente quando si registrano dall'app.
       </p>
+      {clients.length > 0 && (
+        <div className="relative mb-4">
+          <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder={`Cerca tra ${clients.length} clienti`}
+            className="w-full border border-gray-300 rounded-xl pl-9 pr-9 py-2.5 text-sm"
+          />
+          {q && (
+            <button onClick={() => setQ("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400" aria-label="Cancella ricerca">
+              <X size={15} />
+            </button>
+          )}
+        </div>
+      )}
+      {q && shown.length === 0 && <p className="text-gray-400 text-sm py-6 text-center">Nessun cliente trovato.</p>}
 
       {clients.length === 0 && (
         <p className="text-gray-400 text-sm py-8 text-center">
           Nessun cliente registrato ancora.
         </p>
       )}
-      {clients.map((c) => {
+      {shown.map((c) => {
         const nItems = Object.keys(c.pricing).length;
         const activeOrders = orders.filter(
           (o) => o.clientId === c.id && o.status !== "consegnato"
@@ -510,7 +532,7 @@ function ClientDetailScreen({
         </div>
       )}
 
-      <ServiziExtraCard client={client} addresses={addresses} />
+      <ServiziExtraCard client={client} addresses={addresses} catalog={catalog} />
 
       <div className="border border-gray-200 rounded-2xl p-4 mb-6">
         <div className="text-sm font-bold text-gray-900 mb-2">Metodo di pagamento preferito</div>
@@ -1890,16 +1912,6 @@ function DashboardScreen({
 }) {
   const clientName = (id) => getClientName(clients, id);
   const today = isoToday();
-  const ordersToday = orders.filter((o) => o.createdDate === today);
-  const incassoOggi = ordersToday.reduce((s, o) => s + o.total, 0);
-
-  const counts = {
-    nuovo: orders.filter((o) => o.status === "nuovo").length,
-    pronto: orders.filter((o) => o.status === "pronto").length,
-    programmato: orders.filter((o) => o.status === "programmato").length,
-    consegnato: orders.filter((o) => o.status === "consegnato").length,
-  };
-
   const recenti = orders
     .filter((o) => o.status !== "consegnato")
     .sort((a, b) => {
@@ -1935,40 +1947,8 @@ function DashboardScreen({
         <Plus size={16} /> Nuovo Ordine per un cliente
       </button>
 
-      <div className="flex gap-4 mb-5">
-        <StatCard
-          value={ordersToday.length}
-          label="Ordini Oggi"
-          icon={<Shirt size={16} className="text-blue-500" />}
-        />
-        <StatCard
-          value={`€${incassoOggi.toFixed(2)}`}
-          label="Incasso Oggi"
-          icon={<Euro size={16} className="text-emerald-500" />}
-        />
-      </div>
-
-      <div className="border border-gray-200 rounded-2xl p-5 mb-5">
-        <div className="font-bold text-gray-900 mb-4">Stato Ordini</div>
-        <div className="grid grid-cols-2 gap-3 text-sm">
-          <span className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-blue-500" /> Nuovi: {counts.nuovo}
-          </span>
-          <span className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-purple-500" /> Pronti: {counts.pronto}
-          </span>
-          <span className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-500" /> Programmati:{" "}
-            {counts.programmato}
-          </span>
-          <span className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-slate-400" /> Consegnati:{" "}
-            {counts.consegnato}
-          </span>
-          <span className="col-span-2 font-semibold pt-2 mt-1 border-t border-gray-100">
-            Totali: {orders.length}
-          </span>
-        </div>
+      <div className="border border-gray-200 rounded-2xl pb-2 mb-5">
+        <CalendarioScreen embedded orders={orders} clients={clients} onMarkDelivered={onMarkDelivered} onOpenDetail={onOpenDetail} />
       </div>
 
       {pendingMessages.length > 0 && (
@@ -2062,9 +2042,11 @@ function DashboardScreen({
   );
 }
 
-function AdminNewOrderScreen({ clients, catalog, returns, addresses, onAddAddress, onBack, onCreate }) {
+function AdminNewOrderScreen({ clients, catalog, returns, addresses, onAddAddress, onBack, onCreate, initial }) {
   const eligibleClients = clients.filter((c) => Object.keys(c.pricing).length > 0);
-  const [clientId, setClientId] = useState(eligibleClients[0]?.id || "");
+  const [clientId, setClientId] = useState(initial?.clientId ?? eligibleClients[0]?.id ?? "");
+  // Ordine precompilato (es. consegna kit programmata dal servizio pulizie): si applica una volta, dopo il cliente
+  const initialApplied = useRef(false);
   const [category, setCategory] = useState("");
   const [qty, setQty] = useState({});
   const [scheduleNow, setScheduleNow] = useState(false);
@@ -2098,6 +2080,19 @@ function AdminNewOrderScreen({ clients, catalog, returns, addresses, onAddAddres
     const clientAddrs = (addresses || []).filter((a) => a.clientId === clientId);
     setSelectedAddressId(clientAddrs.find((a) => a.isDefault)?.id || clientAddrs[0]?.id || null);
     setAddingAddress(clientAddrs.length === 0);
+    if (initial && !initialApplied.current && clientId === initial.clientId) {
+      initialApplied.current = true;
+      const cl = clients.find((c) => c.id === clientId);
+      const q0 = {};
+      Object.entries(initial.items || {}).forEach(([id, n]) => {
+        const it = catalog.find((x) => String(x.id) === String(id));
+        if (it && cl && cl.pricing[it.id] !== undefined) q0[it.id] = Number(n) || 0;
+      });
+      setQty(q0);
+      if (initial.date) { setScheduleNow(true); setDate(initial.date); }
+      const a = clientAddrs.find((x) => String(x.id) === String(initial.addressId));
+      if (a) setSelectedAddressId(a.id);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientId]);
 
@@ -2585,7 +2580,7 @@ function DeliveryDayView({ orders, clients, onMarkDelivered, onOpenDetail }) {
   );
 }
 
-function CalendarioScreen({ orders, clients, onMarkDelivered, onOpenDetail }) {
+function CalendarioScreen({ orders, clients, onMarkDelivered, onOpenDetail, embedded }) {
   const [view, setView] = useState("giorno");
   const [month, setMonth] = useState(() => {
     const d = new Date();
@@ -2608,8 +2603,12 @@ function CalendarioScreen({ orders, clients, onMarkDelivered, onOpenDetail }) {
     .sort((a, b) => (a.deliveryTime || "").localeCompare(b.deliveryTime || ""));
 
   return (
-    <div className="px-6 pt-5">
-      <ScreenHeader title="Calendario Consegne" subtitle="Organizza le consegne programmate" />
+    <div className={embedded ? "px-4 pt-4" : "px-6 pt-5"}>
+      {embedded ? (
+        <div className="font-bold text-gray-900 mb-3">Calendario consegne</div>
+      ) : (
+        <ScreenHeader title="Calendario Consegne" subtitle="Organizza le consegne programmate" />
+      )}
 
       <div className="flex bg-gray-100 rounded-xl p-1 mb-4">
         {[
@@ -4032,6 +4031,7 @@ function LavanderiaView({ data, actions }) {
             catalog={data.catalog}
             returns={data.returns}
             addresses={data.addresses}
+            initial={creatingOrder && creatingOrder.initial}
             onAddAddress={actions.createAddress}
             onBack={() => setCreatingOrder(false)}
             onCreate={async (payload) => {
@@ -4147,7 +4147,7 @@ function LavanderiaView({ data, actions }) {
   } else if (nav === "rfid") {
     content = <BiancheriaRfidScreen clients={data.clients} orders={data.orders} />;
   } else if (nav === "pulizie") {
-    content = <PulizieAdminScreen clients={data.clients} />;
+    content = <PulizieAdminScreen clients={data.clients} onCreateOrder={(initial) => setCreatingOrder({ initial })} />;
   }
 
   // Il dettaglio ordine si apre "sopra" la pagina corrente: la pagina sotto resta com'era
@@ -6776,6 +6776,12 @@ function MainApp() {
       window.removeEventListener("focus", onVisible);
     };
   }, [authUser]);
+  // Controllo kit in casa: chiede l'inventario all'addetta quando la scorta sta per finire
+  useEffect(() => {
+    if (!pz.loaded) return undefined;
+    const t = setTimeout(runKitPlanner, 1500);
+    return () => clearTimeout(t);
+  }, [pz.loaded, pz.cleanings, pz.kitEvents, pz.services]);
 
   const refresh = useCallback(async () => {
     const fresh = await api.fetchAll();

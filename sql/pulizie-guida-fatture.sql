@@ -70,6 +70,8 @@ alter table pz_apartments add column if not exists address_id text;
 alter table pz_apartments add column if not exists pulizie_off boolean not null default false;
 alter table pz_apartments add column if not exists guida_off boolean not null default false;
 create unique index if not exists pz_apartments_address on pz_apartments(client_id, address_id) where address_id is not null;
+-- (aggiornamento dic 2026) ore a forfait, posizione sulla mappa: {"hoursFlat":2.5,"lat":..,"lng":..,"mapUrl":".."}
+alter table pz_apartments add column if not exists info jsonb not null default '{}'::jsonb;
 
 create table if not exists pz_cleanings (
   id text primary key default gen_random_uuid()::text,
@@ -92,6 +94,8 @@ create table if not exists pz_cleanings (
 create index if not exists pz_cleanings_date on pz_cleanings(date);
 -- (aggiornamento dic 2026) numero ospiti letto dal calendario del channel manager
 alter table pz_cleanings add column if not exists guests int;
+-- (aggiornamento dic 2026) resoconto dell'addetta: kit usati, tempo extra con motivo, danni
+alter table pz_cleanings add column if not exists report jsonb not null default '{}'::jsonb;
 
 -- Appartamenti in cui l'addetta collegata ha almeno una pulizia (per leggerne nome e indirizzo)
 create or replace function pz_my_cleaner_apartment_ids() returns setof text
@@ -155,6 +159,18 @@ create table if not exists pz_guides (
   updated_at timestamptz not null default now()
 );
 
+-- (aggiornamento dic 2026) kit di biancheria in casa del cliente: controlli inventario e consegne
+create table if not exists pz_kit_events (
+  id text primary key default gen_random_uuid()::text,
+  apartment_id text not null references pz_apartments(id) on delete cascade,
+  kind text not null check (kind in ('inventario', 'consegna')),
+  qty int not null,
+  by_name text not null default '',
+  note text not null default '',
+  created_at timestamptz not null default now()
+);
+create index if not exists pz_kit_events_apt on pz_kit_events(apartment_id);
+
 create table if not exists pz_requests (
   id text primary key default gen_random_uuid()::text,
   apartment_id text not null references pz_apartments(id) on delete cascade,
@@ -202,7 +218,10 @@ begin
       new.client_id := old.client_id;
       new.pulizie_off := old.pulizie_off;
       new.guida_off := old.guida_off;
+      -- le ore a forfait le decide la lavanderia
+      new.info := jsonb_set(coalesce(new.info, '{}'::jsonb), '{hoursFlat}', coalesce(old.info -> 'hoursFlat', 'null'::jsonb));
     else
+      new.info := coalesce(new.info, '{}'::jsonb) - 'hoursFlat';
       new.price := 0;
       new.pulizie_off := false;
       new.guida_off := false;
@@ -281,7 +300,7 @@ do $$
 declare t text;
 begin
   foreach t in array array['pz_settings','pz_services','pz_cleaners','pz_apartments','pz_cleanings','pz_reviews',
-    'pz_hour_adjustments','pz_payslips','pz_notifications','pz_guides','pz_requests','pz_company','pz_invoices']
+    'pz_hour_adjustments','pz_payslips','pz_notifications','pz_guides','pz_requests','pz_company','pz_invoices','pz_kit_events']
   loop
     execute format('alter table %I enable row level security', t);
     execute format('grant select, insert, update, delete on %I to authenticated', t);
@@ -372,6 +391,14 @@ create policy pz_guides_all on pz_guides for all to authenticated
 create policy pz_requests_all on pz_requests for all to authenticated
   using (pz_is_staff() or apartment_id in (select pz_my_apartment_ids()))
   with check (pz_is_staff() or apartment_id in (select pz_my_apartment_ids()));
+
+-- Kit in casa: lavanderia tutto; host e addette leggono e registrano i controlli dei propri appartamenti
+create policy pz_kit_read on pz_kit_events for select to authenticated
+  using (pz_is_staff() or apartment_id in (select pz_my_apartment_ids()) or apartment_id in (select pz_my_cleaner_apartment_ids()));
+create policy pz_kit_insert on pz_kit_events for insert to authenticated
+  with check (pz_is_staff()
+    or (kind = 'inventario' and (apartment_id in (select pz_my_apartment_ids()) or apartment_id in (select pz_my_cleaner_apartment_ids()))));
+create policy pz_kit_staff on pz_kit_events for all to authenticated using (pz_is_staff()) with check (pz_is_staff());
 
 -- Dati aziendali e fatture: solo la lavanderia
 create policy pz_company_staff on pz_company for all to authenticated using (pz_is_staff()) with check (pz_is_staff());

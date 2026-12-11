@@ -5,6 +5,9 @@ import { neon } from "../neonClient";
 // Il database ha le colonne dell'aggiornamento di dicembre (strutture importate ed esclusioni)?
 let schemaV2 = false;
 export const hasSchemaV2 = () => schemaV2;
+// Aggiornamento "forfait e kit": colonne info (appartamenti), report e guests (pulizie), tabella pz_kit_events
+let schemaV3 = false;
+export const hasSchemaV3 = () => schemaV3;
 const num = (v) => (v != null && v !== "" && !isNaN(Number(v)) ? Number(v) : v);
 const time5 = (t) => (t ? String(t).slice(0, 5) : t);
 
@@ -16,12 +19,13 @@ const fromDb = {
     checkoutTime: time5(r.checkout_time), cleaningFrom: time5(r.cleaning_from), cleaningTo: time5(r.cleaning_to),
     kit: r.kit, autoOrder: r.auto_order, preferredCleanerId: r.preferred_cleaner_id, price: Number(r.price),
     addressId: r.address_id, pulizieOff: !!r.pulizie_off, guidaOff: !!r.guida_off,
+    info: r.info || {},
   }),
   cleanings: (r) => ({
     id: r.id, apartmentId: r.apartment_id, date: r.date, time: time5(r.time), source: r.source, note: r.note || "",
     cleanerId: r.cleaner_id, assignedBy: r.assigned_by, helpers: r.helpers || [], status: r.status,
     checklist: r.checklist || {}, startedAt: r.started_at, endedAt: r.ended_at, durationMin: r.duration_min,
-    guests: r.guests || null,
+    guests: r.guests || null, report: r.report || {},
   }),
   reviews: (r) => ({
     id: r.id, clientId: num(r.client_id), clientName: r.client_name, cleanerId: r.cleaner_id, date: r.date, rating: r.rating,
@@ -31,6 +35,7 @@ const fromDb = {
   payslips: (r) => ({ id: r.id, cleanerId: r.cleaner_id, month: r.month, fileName: r.file_name, mime: r.mime }),
   notifications: (r) => ({ id: r.id, to: r.recipient, kind: r.kind, text: r.text, read: r.read, date: r.created_at }),
   requests: (r) => ({ id: r.id, apartmentId: r.apartment_id, type: r.type, text: r.text, status: r.status, createdAt: r.created_at }),
+  kitEvents: (r) => ({ id: r.id, apartmentId: r.apartment_id, kind: r.kind, qty: r.qty, by: r.by_name || "", note: r.note || "", at: r.created_at }),
 };
 
 // ---------- Da app a database ----------
@@ -41,11 +46,13 @@ const toDb = {
     checkout_time: a.checkoutTime, cleaning_from: a.cleaningFrom, cleaning_to: a.cleaningTo, kit: a.kit,
     auto_order: a.autoOrder, preferred_cleaner_id: a.preferredCleanerId || null, price: a.price || 0,
     ...(schemaV2 ? { address_id: a.addressId || null, pulizie_off: !!a.pulizieOff, guida_off: !!a.guidaOff } : {}),
+    ...(schemaV3 ? { info: a.info || {} } : {}),
   }),
   cleanings: (c) => ({
     id: c.id, apartment_id: c.apartmentId, date: c.date, time: c.time, source: c.source || "", note: c.note || "",
     cleaner_id: c.cleanerId || null, assigned_by: c.assignedBy || null, helpers: c.helpers || [], status: c.status,
     checklist: c.checklist || {}, started_at: c.startedAt || null, ended_at: c.endedAt || null, duration_min: c.durationMin ?? null,
+    ...(schemaV3 ? { report: c.report || {} } : {}),
   }),
   reviews: (r) => ({
     id: r.id, client_id: String(r.clientId), client_name: r.clientName || "", cleaner_id: r.cleanerId, date: r.date, rating: r.rating,
@@ -54,10 +61,12 @@ const toDb = {
   hourAdjustments: (h) => ({ id: h.id, cleaner_id: h.cleanerId, date: h.date, minutes: h.minutes, note: h.note || "" }),
   notifications: (n) => ({ id: n.id, recipient: n.to, kind: n.kind, text: n.text, read: !!n.read }),
   requests: (r) => ({ id: r.id, apartment_id: r.apartmentId, type: r.type, text: r.text, status: r.status }),
+  kitEvents: (k) => ({ id: k.id, apartment_id: k.apartmentId, kind: k.kind, qty: k.qty, by_name: k.by || "", note: k.note || "", created_at: k.at }),
 };
 export const TABLES = {
   cleaners: "pz_cleaners", apartments: "pz_apartments", cleanings: "pz_cleanings", reviews: "pz_reviews",
   hourAdjustments: "pz_hour_adjustments", notifications: "pz_notifications", requests: "pz_requests",
+  kitEvents: "pz_kit_events",
 };
 
 // ---------- Lettura di tutto quello che l'utente può vedere ----------
@@ -77,8 +86,14 @@ export async function loadAll() {
     sel("pz_guides"),
     neon.from("pz_requests").select("*").order("created_at", { ascending: false }),
   ]);
-  const probe = await neon.from("pz_apartments").select("address_id").limit(1);
+  const [probe, probe3a, probe3b, kits] = await Promise.all([
+    neon.from("pz_apartments").select("address_id").limit(1),
+    neon.from("pz_apartments").select("info").limit(1),
+    neon.from("pz_cleanings").select("report, guests").limit(1),
+    neon.from("pz_kit_events").select("*").order("created_at"),
+  ]);
   schemaV2 = !probe.error;
+  schemaV3 = !probe3a.error && !probe3b.error && !kits.error;
   const firstError = [who, settings, services, cleaners, apartments, cleanings].find((r) => r.error);
   if (firstError) {
     const msg = firstError.error.message || "";
@@ -92,6 +107,7 @@ export async function loadAll() {
   return {
     ok: true,
     schemaV2,
+    schemaV3,
     who: who.data || { role: null },
     data: {
       settings: (settings.data && settings.data[0] && settings.data[0].data) || {},
@@ -105,6 +121,7 @@ export async function loadAll() {
       notifications: (notifs.data || []).map(fromDb.notifications),
       guides: gd,
       requests: (requests.data || []).map(fromDb.requests),
+      kitEvents: schemaV3 ? (kits.data || []).map(fromDb.kitEvents) : [],
     },
   };
 }
@@ -115,7 +132,11 @@ export async function loadAll() {
 const staleCache = (e) => e && /schema cache/i.test(e.message || "");
 async function retryOld(collection, fn) {
   let res = await fn();
-  if (staleCache(res.error) && collection === "apartments" && schemaV2) { schemaV2 = false; res = await fn(); }
+  if (staleCache(res.error) && (collection === "apartments" || collection === "cleanings") && (schemaV2 || schemaV3)) {
+    schemaV3 = false;
+    if (collection === "apartments") schemaV2 = false;
+    res = await fn();
+  }
   return res;
 }
 export async function insertRow(collection, row) {

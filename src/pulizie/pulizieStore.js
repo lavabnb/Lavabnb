@@ -67,6 +67,8 @@ function demoState() {
   notifications: [
     { id: "n-1", to: "cleaner:cl-1", kind: "turno", text: "Nuova pulizia assegnata: App. Mestre", date: new Date(Date.now() - 36e5 * 3).toISOString(), read: false },
     { id: "n-2", to: "cleaner:cl-1", kind: "mancia", text: "Un ospite di App. Mestre ha aperto il tuo link PayPal per lasciarti una mancia", date: new Date(Date.now() - 36e5 * 20).toISOString(), read: false },
+    { id: "n-4", to: "admin", kind: "fatta", text: "Pulizia fatta: App. Mestre da Maria Rossi · 2h 30m forfait + 45 min extra (Cucina molto sporca, forno da sgrassare) · 4 kit usati · Danni: Macchia di vino sul divano", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
+    { id: "n-5", to: "client:1", kind: "segnalazione", text: "Pulizia di App. Mestre: Maria Rossi ha segnalato 45 min di lavoro straordinario (Cucina molto sporca, forno da sgrassare). Danni/problemi: Macchia di vino sul divano. Se vuoi puoi addebitare i costi all'ospite.", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
     { id: "n-3", to: "cleaner:cl-1", kind: "voto", text: "B&B Casa Marina ti ha dato 4 stelle", date: new Date(Date.now() - 864e5 * 31).toISOString(), read: true },
   ],
   // Valutazioni periodiche dell'host sull'addetta (una ogni "reviewEvery" pulizie)
@@ -100,6 +102,7 @@ function demoState() {
       checkoutTime: "10:00", cleaningFrom: "10:00", cleaningTo: "13:00",
       kit: "2 lenzuola matrimoniali, 4 asciugamani, 2 teli doccia", autoOrder: true,
       preferredCleanerId: "cl-1", price: 45,
+      info: { hoursFlat: 2.5, lat: 45.4919, lng: 12.2425 },
     },
     {
       id: "apt-2", clientId: 1, addressId: "2", pulizieOff: false, guidaOff: false, name: "App. Mira", address: "Via Nazionale 40, Mira",
@@ -107,6 +110,7 @@ function demoState() {
       checkoutTime: "11:00", cleaningFrom: "11:00", cleaningTo: "14:00",
       kit: "1 lenzuolo matrimoniale, 2 asciugamani", autoOrder: true,
       preferredCleanerId: "cl-2", price: 40,
+      info: { hoursFlat: 2 },
     },
   ],
   cleanings: [
@@ -114,13 +118,13 @@ function demoState() {
     { id: "c-1", apartmentId: "apt-1", date: iso(-9), time: "10:00", source: "Airbnb", cleanerId: "cl-1", status: "fatta", durationMin: 95 },
     { id: "c-2", apartmentId: "apt-2", date: iso(-6), time: "11:00", source: "Booking", cleanerId: "cl-2", status: "fatta", durationMin: 80 },
     { id: "c-3", apartmentId: "apt-1", date: iso(-4), time: "10:00", source: "Airbnb", cleanerId: "cl-1", status: "fatta", durationMin: 105 },
-    { id: "c-4", apartmentId: "apt-1", date: iso(-2), time: "10:00", source: "Booking", cleanerId: "cl-1", status: "fatta", durationMin: 100 },
+    { id: "c-4", apartmentId: "apt-1", date: iso(-2), time: "10:00", source: "Booking", cleanerId: "cl-1", status: "fatta", guests: 3, endedAt: new Date(Date.now() - 864e5 * 2).toISOString(), report: { kits: 4, extraMin: 45, extraNote: "Cucina molto sporca, forno da sgrassare", damages: "Macchia di vino sul divano", by: "cl-1" } },
     { id: "c-5", apartmentId: "apt-2", date: iso(-1), time: "11:00", source: "Airbnb", cleanerId: "cl-2", status: "fatta", durationMin: 75 },
-    { id: "c-6", apartmentId: "apt-1", date: iso(0), time: "10:00", source: "Airbnb", cleanerId: "cl-1", assignedBy: "preferita", helpers: [{ cleanerId: "cl-2", reason: "Pulizia profonda" }], status: "assegnata", checklist: {} },
-    { id: "c-7", apartmentId: "apt-2", date: iso(2), time: "11:00", source: "Airbnb", cleanerId: "cl-2", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
+    { id: "c-6", apartmentId: "apt-1", date: iso(0), time: "10:00", source: "Airbnb", guests: 3, cleanerId: "cl-1", assignedBy: "preferita", helpers: [{ cleanerId: "cl-2", reason: "Pulizia profonda" }], status: "assegnata", checklist: {} },
+    { id: "c-7", apartmentId: "apt-2", date: iso(2), time: "11:00", source: "Airbnb", guests: 2, cleanerId: "cl-2", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
     { id: "c-8", apartmentId: "apt-1", date: iso(4), time: "10:00", source: "Booking", cleanerId: null, helpers: [], status: "da_assegnare", checklist: {} },
     { id: "c-9", apartmentId: "apt-2", date: iso(1), time: "11:00", source: "Airbnb", cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
-    { id: "c-10", apartmentId: "apt-1", date: iso(1), time: "10:00", source: "Booking", cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
+    { id: "c-10", apartmentId: "apt-1", date: iso(1), time: "10:00", source: "Booking", guests: 4, cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
     { id: "c-11", apartmentId: "apt-1", date: iso(6), time: "10:00", source: "Airbnb", cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
     { id: "c-12", apartmentId: "apt-2", date: iso(11), time: "11:00", source: "Airbnb", cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
     { id: "c-13", apartmentId: "apt-1", date: iso(15), time: "10:00", source: "Booking", cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
@@ -160,6 +164,11 @@ function demoState() {
       ],
     },
   },
+  kitEvents: [
+    { id: "k-1", apartmentId: "apt-1", kind: "inventario", qty: 10, by: "Maria Rossi", at: new Date(Date.now() - 864e5 * 3).toISOString() },
+    { id: "k-2", apartmentId: "apt-1", kind: "consegna", qty: 4, by: "Lavanderia", at: new Date(Date.now() - 864e5 * 1).toISOString() },
+    { id: "k-3", apartmentId: "apt-2", kind: "inventario", qty: 6, by: "Anna Bianchi", at: new Date(Date.now() - 864e5 * 10).toISOString() },
+  ],
   requests: [
     { id: "r-1", apartmentId: "apt-1", type: "segnalazione", text: "La lampadina del bagno non funziona", createdAt: new Date(Date.now() - 36e5 * 5).toISOString(), status: "nuova" },
   ],
@@ -190,6 +199,7 @@ function emptyState() {
     ],
     guides: {},
     requests: [],
+    kitEvents: [],
   };
 }
 let state = emptyState();
@@ -272,6 +282,7 @@ export async function loadFromDb() {
   state = {
     ...emptyState(), ...res.data, settings: { ...emptyState().settings, ...res.data.settings }, me: res.who, loaded: true,
     needsSqlUpdate: !res.schemaV2,
+    needsSqlV3: !res.schemaV3,
   };
   emit();
   persistOn = true;
@@ -467,17 +478,24 @@ export function addApartment(clientId, name, address = "") {
   const id = nextId("apt");
   update((s) => ({
     ...s,
-    apartments: [...s.apartments, { id, clientId, addressId: null, pulizieOff: false, guidaOff: false, name, address, icalLinks: [], checkoutTime: "10:00", cleaningFrom: "10:00", cleaningTo: "13:00", kit: "", autoOrder: true, preferredCleanerId: null, price: 0 }],
+    apartments: [...s.apartments, { id, clientId, addressId: null, pulizieOff: false, guidaOff: false, name, address, icalLinks: [], checkoutTime: "10:00", cleaningFrom: "10:00", cleaningTo: "13:00", kit: "", autoOrder: true, preferredCleanerId: null, price: 0, info: {} }],
   }));
   return id;
 }
 // Gli appartamenti già registrati per la biancheria (strutture/indirizzi del cliente) diventano
 // anche appartamenti per pulizie e guida. Si crea solo quello che manca; il nome resta modificabile.
 export function syncFromAddresses(clientId, addresses) {
+  if (!state.loaded || state.needsSqlUpdate) return;
+  // Appartamenti già importati senza indirizzo: si copia quello della struttura
+  const empty = state.apartments.filter((x) => x.clientId === clientId && x.addressId && !(x.address || "").trim());
+  empty.forEach((x) => {
+    const src = (addresses || []).find((a) => String(a.id) === String(x.addressId));
+    if (src && src.address) updateApartment(x.id, { address: src.address });
+  });
   const missing = (addresses || []).filter(
     (a) => !state.apartments.some((x) => x.clientId === clientId && String(x.addressId) === String(a.id))
   );
-  if (!missing.length || !state.loaded || state.needsSqlUpdate) return;
+  if (!missing.length) return;
   update((s) => ({
     ...s,
     apartments: [
@@ -485,7 +503,7 @@ export function syncFromAddresses(clientId, addresses) {
       ...missing.map((a) => ({
         id: `indirizzo-${a.id}`, clientId, addressId: String(a.id), name: a.label || a.address, address: a.address || "",
         icalLinks: [], checkoutTime: "10:00", cleaningFrom: "10:00", cleaningTo: "13:00", kit: "", autoOrder: true,
-        preferredCleanerId: null, price: 0, pulizieOff: false, guidaOff: false,
+        preferredCleanerId: null, price: 0, pulizieOff: false, guidaOff: false, info: {},
       })),
     ],
   }));
@@ -511,22 +529,77 @@ export function toggleChecklist(cleaningId, idx) {
     cleanings: s.cleanings.map((c) => c.id === cleaningId ? { ...c, checklist: { ...(c.checklist || {}), [idx]: !(c.checklist || {})[idx] } } : c),
   }));
 }
-// L'addetta preme "Inizia pulizia" all'arrivo e "Segna come fatta" alla fine: le ore si calcolano da sole
-export function startCleaning(cleaningId) {
-  update((s) => ({ ...s, cleanings: s.cleanings.map((c) => (c.id === cleaningId ? { ...c, startedAt: new Date().toISOString() } : c)) }));
+// ---------- Kit, ore a forfait, posizione ----------
+const dmy = (d) => String(d || "").split("-").reverse().slice(0, 2).join("/");
+export function hm(min) { const h = Math.floor((min || 0) / 60), m = (min || 0) % 60; return h ? `${h}h${m ? ` ${String(m).padStart(2, "0")}m` : ""}` : `${m} min`; }
+// Un kit per ospite; con ospiti dispari si arrotonda al numero pari successivo (letti matrimoniali)
+export function kitsFor(guests) { const g = Number(guests) || 0; return g ? g + (g % 2) : null; }
+// Kit usati da una pulizia: quelli indicati dall'addetta, altrimenti calcolati dagli ospiti
+export function kitsUsed(c) { const r = c.report || {}; return r.kits != null && r.kits !== "" ? Number(r.kits) : kitsFor(c.guests); }
+// Ore a forfait dell'appartamento, in minuti (null se non impostate)
+export function flatMin(apt) { const h = Number(apt?.info?.hoursFlat); return h > 0 ? Math.round(h * 60) : null; }
+// Link per aprire la posizione: punto GPS > link di Google Maps > indirizzo
+export function mapsHref(apt) {
+  const i = apt?.info || {};
+  if (i.lat != null && i.lng != null && i.lat !== "" && i.lng !== "") return `https://www.google.com/maps/search/?api=1&query=${i.lat},${i.lng}`;
+  if (i.mapUrl && /^https?:\/\//i.test(i.mapUrl)) return i.mapUrl;
+  if ((apt?.address || "").trim()) return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(apt.address)}`;
+  return null;
 }
-export function completeCleaning(cleaningId) {
-  update((s) => ({
-    ...s,
-    cleanings: s.cleanings.map((c) => {
-      if (c.id !== cleaningId) return c;
-      const end = new Date();
-      const min = c.startedAt ? Math.max(1, Math.round((end - new Date(c.startedAt)) / 60000)) : 0;
-      return { ...c, status: "fatta", endedAt: end.toISOString(), durationMin: min };
-    }),
-  }));
+// Kit puliti in casa: ultimo controllo inventario + consegne successive − kit usati dalle pulizie fatte dopo
+export function kitStock(s, apartmentId) {
+  const ev = (s.kitEvents || []).filter((k) => k.apartmentId === apartmentId).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const inv = [...ev].reverse().find((k) => k.kind === "inventario");
+  const since = inv ? String(inv.at) : "";
+  const delivered = ev.filter((k) => k.kind === "consegna" && String(k.at) > since).reduce((t, k) => t + (Number(k.qty) || 0), 0);
+  const doneAfter = s.cleanings.filter((c) => c.apartmentId === apartmentId && c.status === "fatta" && String(c.endedAt || `${c.date}T23:59`) > since);
+  const used = doneAfter.reduce((t, c) => t + (kitsUsed(c) || 0), 0);
+  const unknown = doneAfter.filter((c) => kitsUsed(c) == null).length;
+  if (!inv && !delivered && !used) return { count: null, inventory: null, delivered: 0, used: 0, unknown };
+  return { count: (inv ? Number(inv.qty) : 0) + delivered - used, inventory: inv || null, delivered, used, unknown };
+}
+export function addKitEvent(apartmentId, kind, qty, by, note = "") {
+  update((s) => {
+    let n = { ...s, kitEvents: [...(s.kitEvents || []), { id: nextId(), apartmentId, kind, qty: Number(qty) || 0, by, note, at: new Date().toISOString() }] };
+    const apt = s.apartments.find((a) => a.id === apartmentId);
+    if (kind === "inventario") n = withNotify(n, "admin", "kit", `Inventario kit ${apt?.name || ""}: ${qty} kit in casa (controllato da ${by})`);
+    return n;
+  });
+}
+// Fine pulizia: l'addetta indica kit usati ed eventuale lavoro straordinario (tempo extra motivato) e danni.
+// Arriva una notifica alla lavanderia con le ore; all'host solo se ci sono extra o danni (per addebitarli all'ospite).
+export function completeCleaning(cleaningId, { kits = null, extraMin = 0, extraNote = "", damages = "", by = null } = {}) {
+  update((s) => {
+    const c0 = s.cleanings.find((c) => c.id === cleaningId);
+    if (!c0) return s;
+    const apt = s.apartments.find((a) => a.id === c0.apartmentId);
+    const who = s.cleaners.find((x) => x.id === (by || c0.cleanerId))?.name || "L'addetta";
+    const report = { kits: kits === "" ? null : kits, extraMin: Number(extraMin) || 0, extraNote: extraNote.trim(), damages: damages.trim(), by: by || c0.cleanerId };
+    let n = { ...s, cleanings: s.cleanings.map((c) => (c.id === cleaningId ? { ...c, status: "fatta", endedAt: new Date().toISOString(), report } : c)) };
+    const flat = flatMin(apt);
+    const k = kitsUsed({ ...c0, report });
+    const parts = [
+      flat != null ? `${hm(flat)} forfait` : "forfait non impostato",
+      report.extraMin ? `+ ${hm(report.extraMin)} extra (${report.extraNote || "senza motivo"})` : "",
+      k != null ? `· ${k} kit usati` : "",
+      report.damages ? `· Danni: ${report.damages}` : "",
+    ].filter(Boolean).join(" ");
+    n = withNotify(n, "admin", "fatta", `Pulizia fatta: ${apt?.name || ""} (${dmy(c0.date)}) da ${who} · ${parts}`);
+    if (report.extraMin || report.damages) {
+      const txt = [
+        `Pulizia di ${apt?.name || ""} del ${dmy(c0.date)}:`,
+        report.extraMin ? `${who} ha segnalato ${hm(report.extraMin)} di lavoro straordinario (${report.extraNote}).` : "",
+        report.damages ? `Danni/problemi: ${report.damages}.` : "",
+        "Se vuoi puoi addebitare i costi all'ospite.",
+      ].filter(Boolean).join(" ");
+      n = withNotify(n, `client:${apt?.clientId}`, "segnalazione", txt);
+    }
+    return n;
+  });
 }
 // ---------- Ore e buste paga ----------
+// Ogni pulizia vale le ore a forfait dell'appartamento (anche per chi aiuta) + il tempo extra segnalato da chi lo ha fatto.
+// Le pulizie vecchie senza forfait usano la durata registrata con "Inizia pulizia".
 export function hoursFor(s, cleanerId, month) {
   const rows = [];
   s.cleanings.forEach((c) => {
@@ -534,12 +607,18 @@ export function hoursFor(s, cleanerId, month) {
     const role = c.cleanerId === cleanerId ? "principale" : (c.helpers || []).some((h) => h.cleanerId === cleanerId) ? "aiuto" : null;
     if (!role) return;
     const apt = s.apartments.find((a) => a.id === c.apartmentId);
-    rows.push({ id: c.id, date: c.date, label: apt?.name || "", role, minutes: c.durationMin || 0, kind: "pulizia" });
+    const flat = flatMin(apt);
+    const r = c.report || {};
+    const extra = r.by === cleanerId || (!r.by && role === "principale") ? Number(r.extraMin) || 0 : 0;
+    const base = flat != null ? flat : c.durationMin || 0;
+    rows.push({ id: c.id, date: c.date, label: apt?.name || "", role, minutes: base + extra, base, extra, extraNote: extra ? r.extraNote : "", noFlat: flat == null, kind: "pulizia" });
   });
   s.hourAdjustments.filter((h) => h.cleanerId === cleanerId && h.date.startsWith(month)).forEach((h) => rows.push({ id: h.id, date: h.date, label: h.note || "Ore extra", minutes: h.minutes, kind: "extra" }));
   rows.sort((a, b) => b.date.localeCompare(a.date));
-  const sum = (k) => rows.filter((r) => !k || r.kind === k).reduce((t, r) => t + r.minutes, 0);
-  return { rows, cleaningMin: sum("pulizia"), extraMin: sum("extra"), totalMin: sum(), count: rows.filter((r) => r.kind === "pulizia").length };
+  const cleanRows = rows.filter((r) => r.kind === "pulizia");
+  const baseMin = cleanRows.reduce((t, r) => t + r.base, 0);
+  const strao = cleanRows.reduce((t, r) => t + r.extra, 0) + rows.filter((r) => r.kind === "extra").reduce((t, r) => t + r.minutes, 0);
+  return { rows, cleaningMin: baseMin, extraMin: strao, totalMin: baseMin + strao, count: cleanRows.length };
 }
 export function addHourAdjustment(cleanerId, date, minutes, note) {
   update((s) => ({ ...s, hourAdjustments: [...s.hourAdjustments, { id: nextId("h"), cleanerId, date, minutes, note }] }));

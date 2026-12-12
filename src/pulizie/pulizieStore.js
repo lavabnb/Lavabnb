@@ -59,7 +59,7 @@ function demoState() {
   // reviewEvery: ogni quante pulizie della stessa addetta compare la valutazione all'host
   // bonusPerFive: premio in euro pagato dalla lavanderia per ogni valutazione a 5 stelle
   // videoMaxPerClient / videoMaxMb: limite dei video caricati nelle guide ospiti di ogni cliente
-  settings: { reviewEvery: 10, bonusPerFive: 5, autoAssign: true, videoMaxPerClient: 2, videoMaxMb: 50 },
+  settings: { reviewEvery: 10, bonusPerFive: 5, autoAssign: true, videoMaxPerClient: 2, videoMaxMb: 50, waGroupUrl: "https://chat.whatsapp.com/esempio" },
   // Ore extra inserite dalla lavanderia (trasferimenti, formazione, correzioni)
   hourAdjustments: [
     { id: "h-1", cleanerId: "cl-1", date: iso(-10), minutes: 60, note: "Trasferimenti tra appartamenti" },
@@ -399,6 +399,28 @@ export function cancelCleaning(cleaningId) {
     return n;
   });
 }
+// Segnalazione dell'addetta durante la pulizia (danno, problema, manca qualcosa): arriva subito a lavanderia e host.
+// Le foto si mandano nel gruppo WhatsApp "Segnalazioni" con appartamento e data già scritti.
+export function addIssue(cleaningId, { type, text, by }) {
+  update((s) => {
+    const c0 = s.cleanings.find((c) => c.id === cleaningId);
+    if (!c0) return s;
+    const apt = s.apartments.find((a) => a.id === c0.apartmentId);
+    const issue = { id: nextId(), type, text: text.trim(), by, at: new Date().toISOString() };
+    let n = { ...s, cleanings: s.cleanings.map((c) => (c.id === cleaningId ? { ...c, report: { ...(c.report || {}), issues: [...((c.report || {}).issues || []), issue] } } : c)) };
+    const txt = `${apt?.name || ""} ${dmy(c0.date)}: ${type.toLowerCase()} segnalato`;
+    n = withNotify(n, "admin", "fatta", txt, `cleaning:${cleaningId}`);
+    n = withNotify(n, `client:${apt?.clientId}`, "segnalazione", txt, `cleaning:${cleaningId}`);
+    return n;
+  });
+}
+// Testo pronto per WhatsApp: appartamento, data, tipo e descrizione
+export function issueMessage(s, c, issue) {
+  const apt = s.apartments.find((a) => a.id === c.apartmentId);
+  const d = new Date(`${c.date}T12:00:00`).toLocaleDateString("it-IT", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
+  return `🔔 SEGNALAZIONE ${issue.type.toUpperCase()}\n🏠 ${apt?.name || ""}${apt?.address ? ` – ${apt.address}` : ""}\n📅 ${d}\n📝 ${issue.text}${issue.by ? `\n👤 ${issue.by}` : ""}\n(foto qui sotto)`;
+}
+
 // Data bloccata nel calendario: la lavanderia o l'host decidono se la pulizia va fatta (sì → si assegna come le altre)
 export function confirmBlocked(cleaningId, yes) {
   update((s) => {

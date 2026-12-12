@@ -409,7 +409,7 @@ function CompleteSheet({ cleaning: c, cleanerId, onClose }) {
         <p className="text-[11px] text-gray-500">Solo se hai trovato una situazione fuori dal normale (molto sporco, danni da sistemare…).</p>
         <Step label="Tempo in più" value={extra} onChange={setExtra} step={15} show={(v) => (v ? P.hm(v) : "Nessuno")} />
         {extra > 0 && <TextArea rows={2} placeholder="Cosa hai dovuto fare in più? (es. forno da sgrassare)" value={why} onChange={(e) => { setWhy(e.target.value); setErr(""); }} />}
-        <div className="text-sm font-bold text-gray-900 mb-1 mt-3">Danni o problemi per l'host</div>
+        <div className="text-sm font-bold text-gray-900 mb-1 mt-3">Altri danni o problemi per l'host</div>
         <TextArea rows={2} placeholder="Es. bicchiere rotto, macchia sul divano (lascia vuoto se tutto ok)" value={damages} onChange={(e) => setDamages(e.target.value)} />
         <p className="text-[11px] text-gray-500 mt-1">Tempo extra e danni arrivano all'host, che può addebitarli all'ospite.</p>
         {err && <p className="text-sm text-rose-600 mt-3">{err}</p>}
@@ -473,6 +473,76 @@ function AdminMarkDone({ c }) {
       {who === "altro" && <Input placeholder="Nome e cognome" value={name} onChange={(e) => setName(e.target.value)} />}
       <button disabled={!ok} onClick={() => P.markDoneByAdmin(c.id, who === "altro" ? { name } : { cleanerId: who })} className="w-full mt-2 bg-gray-900 disabled:bg-gray-300 text-white rounded-xl py-2.5 text-sm font-bold">Segna come fatta</button>
       {who === "altro" && <p className="text-[11px] text-gray-500 mt-1">Con un nome scritto a mano le ore non vanno nel conteggio di nessuna addetta.</p>}
+    </div>
+  );
+}
+// Segnalazione dell'addetta: tipo + descrizione, poi le foto nel gruppo WhatsApp con appartamento e data già scritti
+const ISSUE_TYPES = ["Danno", "Problema", "Manca qualcosa", "Altro"];
+function IssueSheet({ cleaning: c, byName, onClose }) {
+  const s = P.usePulizie();
+  const [type, setType] = useState("Danno");
+  const [text, setText] = useState("");
+  const [sent, setSent] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const group = (s.settings.waGroupUrl || "").trim();
+  const save = () => {
+    if (!text.trim()) return;
+    const issue = { type, text: text.trim(), by: byName };
+    P.addIssue(c.id, issue);
+    setSent(issue);
+  };
+  const msg = sent ? P.issueMessage(s, c, sent) : "";
+  const openGroup = async () => {
+    try { await navigator.clipboard.writeText(msg); setCopied(true); } catch { setCopied(false); }
+    window.open(group, "_blank");
+  };
+  return (
+    <div className="fixed inset-0 bg-black/40 z-50 flex items-end justify-center" onClick={onClose}>
+      <div className="bg-white w-full max-w-md rounded-t-3xl p-5 max-h-[92vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        {!sent ? (
+          <>
+            <div className="text-lg font-bold text-gray-900">Segnala un problema</div>
+            <p className="text-xs text-gray-500 mb-3">Arriva subito alla lavanderia e all'host. Dopo puoi mandare le foto su WhatsApp.</p>
+            <div className="grid grid-cols-2 gap-2 mb-3">
+              {ISSUE_TYPES.map((t) => (
+                <button key={t} onClick={() => setType(t)} className={`rounded-xl border px-2 py-2.5 text-sm font-semibold ${type === t ? "bg-gray-900 border-gray-900 text-white" : "border-gray-300 text-gray-800"}`}>{t}</button>
+              ))}
+            </div>
+            <TextArea rows={3} placeholder="Cosa è successo? (es. lampada del comodino rotta, perdita sotto il lavandino)" value={text} onChange={(e) => setText(e.target.value)} />
+            <div className="flex gap-2 mt-4">
+              <button onClick={onClose} className="flex-1 border border-gray-300 rounded-xl py-3 text-sm font-semibold">Annulla</button>
+              <button disabled={!text.trim()} onClick={save} className="flex-1 bg-gray-900 disabled:bg-gray-300 text-white rounded-xl py-3 text-sm font-bold">Invia segnalazione</button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="text-lg font-bold text-gray-900 flex items-center gap-2"><Check size={18} className="text-emerald-600" /> Segnalazione inviata</div>
+            <p className="text-xs text-gray-500 mb-3">Ora manda le foto nel gruppo WhatsApp delle segnalazioni: il messaggio con appartamento e data è già pronto.</p>
+            <pre className="whitespace-pre-wrap text-xs bg-gray-50 border border-gray-200 rounded-xl p-3 mb-3 font-sans text-gray-800">{msg}</pre>
+            <a href={`https://wa.me/?text=${encodeURIComponent(msg)}`} target="_blank" rel="noreferrer" className="w-full bg-[#25D366] text-white rounded-xl py-3 text-sm font-bold flex items-center justify-center gap-2 mb-2"><Camera size={16} /> Invia su WhatsApp (scegli il gruppo)</a>
+            {group && <button onClick={openGroup} className="w-full border border-gray-300 rounded-xl py-3 text-sm font-semibold text-gray-800 flex items-center justify-center gap-2 mb-1"><Link size={15} /> Apri il gruppo Segnalazioni</button>}
+            {group && <p className="text-[11px] text-gray-500 mb-2">{copied ? "Messaggio copiato: nel gruppo tieni premuto e incolla, poi allega le foto." : "Dal link del gruppo WhatsApp non può scrivere il messaggio da solo: lo copia, tu incollalo e allega le foto."}</p>}
+            {!group && <p className="text-[11px] text-gray-500 mb-2">Si apre WhatsApp con il messaggio scritto: scegli il gruppo Segnalazioni, poi allega le foto.</p>}
+            <button onClick={onClose} className="w-full text-sm font-semibold text-gray-600 py-2">Chiudi</button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+// Segnalazioni fatte durante la pulizia (visibili a lavanderia e host)
+function IssuesBox({ c }) {
+  const list = (c.report || {}).issues || [];
+  if (!list.length) return null;
+  return (
+    <div className="border border-rose-200 bg-rose-50 rounded-2xl p-4 mb-3">
+      <div className="text-sm font-bold text-rose-900 mb-1 flex items-center gap-2"><AlertTriangle size={15} /> Segnalazioni ({list.length})</div>
+      {list.map((i) => (
+        <div key={i.id} className="text-sm text-rose-900 py-1 border-t border-rose-100 first:border-0">
+          <b>{i.type}:</b> {i.text}
+          <div className="text-[11px] text-rose-700">{i.by} · {new Date(i.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · foto nel gruppo WhatsApp</div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -846,6 +916,11 @@ export function PulizieAdminScreen({ clients, onCreateOrder }) {
             </div>
             <Toggle on={s.settings.autoAssign} onChange={(v) => P.setSetting("autoAssign", v)} />
           </div>
+          <div className="border border-gray-200 rounded-2xl p-4 mb-3">
+            <div className="text-sm font-bold text-gray-900">Gruppo WhatsApp Segnalazioni</div>
+            <p className="text-xs text-gray-500 mb-2">Link d'invito del gruppo (WhatsApp → gruppo → Invita tramite link). Le addette lo aprono dopo una segnalazione per mandare le foto.</p>
+            <Input placeholder="https://chat.whatsapp.com/…" value={s.settings.waGroupUrl || ""} onChange={(e) => P.setSetting("waGroupUrl", e.target.value.trim())} />
+          </div>
           <Stepper
             title="Valutazione dell'host"
             help="Dopo questo numero di pulizie della stessa addetta, all'host compare la richiesta di valutazione."
@@ -911,6 +986,7 @@ function AdminCleaningDetail({ cleaning: c, clients, onBack }) {
       <Header title={apt.name} subtitle={`${client?.name || ""} · ${dayLabel(c.date)} · ${c.time} · da ${c.source}${c.guests ? ` · ${c.guests} ospiti` : ""}`} onBack={onBack} right={<Badge kind={c.status} />} />
       {c.note && <div className="border border-amber-200 bg-amber-50 rounded-2xl p-3 mb-3 text-sm text-amber-800"><b>Nota dell'host:</b> {c.note}</div>}
       <BlockedConfirm c={c} />
+      <IssuesBox c={c} />
       <AdminMarkDone c={c} />
       <ReportBox c={c} apt={apt} />
       <BedsBox c={c} apt={apt} />
@@ -1146,6 +1222,7 @@ function CleaningDetail({ cleaning: c, onBack }) {
         </div>
       </div>
       <BlockedConfirm c={c} />
+      <IssuesBox c={c} />
       <ReportBox c={c} apt={apt} forHost />
       <BedsBox c={c} apt={apt} />
       {(c.helpers || []).length > 0 && (
@@ -1915,6 +1992,7 @@ export function AddettaView({ cleanerId, onLogout }) {
   const [tab, setTab] = useState("turni");
   const [openId, setOpenId] = useState(null);
   const [finishing, setFinishing] = useState(false);
+  const [issueOpen, setIssueOpen] = useState(false);
   const me = s.cleaners.find((c) => c.id === cleanerId);
   const st = P.cleanerStats(s, cleanerId);
   const mine = s.cleanings.filter((c) => c.cleanerId === cleanerId || (c.helpers || []).some((h) => h.cleanerId === cleanerId));
@@ -1986,6 +2064,9 @@ export function AddettaView({ cleanerId, onLogout }) {
             <p className="text-xs text-blue-900 mt-1">Conta pezzo per pezzo la biancheria pulita in casa (pulsante in fondo). La lavanderia prepara quello che manca e lo consegna al prossimo check-out.</p>
           </div>
         )}
+        <button onClick={() => setIssueOpen(true)} className="w-full border-2 border-rose-300 bg-rose-50 text-rose-800 rounded-2xl py-3 mb-3 text-sm font-bold flex items-center justify-center gap-2"><AlertTriangle size={16} /> Segnala danno o problema (con foto)</button>
+        <IssuesBox c={open} />
+        {issueOpen && <IssueSheet cleaning={open} byName={me?.name || "Addetta"} onClose={() => setIssueOpen(false)} />}
         <BedsBox c={open} apt={a} />
         {P.flatMin(a) != null && open.status !== "fatta" && (
           <div className="text-xs text-gray-700 bg-gray-50 rounded-xl px-3 py-2 mb-3 flex items-center gap-2"><Clock size={13} /> Tempo previsto: {P.hm(P.flatMin(a))} a forfait</div>

@@ -73,6 +73,26 @@ export function checkoutGuests(text, url = "", days = 120) {
   parseIcs(text).forEach((e) => { if (ok.has(e.end) && e.guests && (e.status || "").toUpperCase() !== "CANCELLED") out[e.end] = e.guests; });
   return out;
 }
+// Data bloccata (manutenzione, uso personale…) e non prenotazione: il channel manager lo scrive nella descrizione
+// (Smoobu: "Portal: Blocked") o nel titolo ("Blocked", "Bloccato", "Closed"). Non vale per i link diretti di Airbnb/Booking.
+export function isBlock(e) {
+  const d = String(e.description || "");
+  const t = String(e.summary || "").trim();
+  if (/(^|\n)\s*(portal|portale|channel|canale|source|fonte)\s*:\s*(blocked|bloccat\w*|blocco|closed|chiuso)\s*($|\n)/i.test(d)) return true;
+  return /^(blocked|bloccat\w*|blocco|closed|chiuso|manutenzione|maintenance|owner block|uso proprietario)$/i.test(t);
+}
+// Per ogni data di check-out: true se ci sono solo date bloccate, false se c'è almeno una prenotazione
+export function checkoutKinds(text, url = "", days = 120) {
+  const ok = new Set(checkoutDates(text, url, days));
+  const isPortal = /airbnb|booking\.com/i.test(url);
+  const out = {};
+  parseIcs(text).forEach((e) => {
+    if (!ok.has(e.end) || (e.status || "").toUpperCase() === "CANCELLED") return;
+    const block = !isPortal && isBlock(e);
+    out[e.end] = out[e.end] === false ? false : block;
+  });
+  return out;
+}
 export function checkoutDates(text, url = "", days = 120) {
   const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });
   const limit = new Date(Date.now() + days * 864e5).toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });

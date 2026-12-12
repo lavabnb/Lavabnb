@@ -4011,7 +4011,7 @@ function LavanderiaView({ data, actions }) {
   const pulizieAlerts =
     pulizieState.cleanings.filter((c) => c.status === "da_assegnare" && !c.cleanerId).length +
     bonusesOf(pulizieState).filter((b) => !b.paid).length +
-    pulizieState.notifications.filter((n) => n.to === "admin" && !n.read && ["fatta", "kit"].includes(n.kind)).length;
+    pulizieState.notifications.filter((n) => n.to === "admin" && !n.read && ["fatta", "kit", "conferma"].includes(n.kind)).length;
 
   const navItems = [
     { key: "dashboard", label: "Dashboard", icon: <Home size={18} /> },
@@ -6340,6 +6340,47 @@ function WaitingActivationScreen({ clientName, onLogout }) {
 }
 
 // ================= VISTA CLIENTE (root) =================
+// Spese delle pulizie (separate dalla biancheria), solo se il servizio è attivo: prezzo concordato per appartamento
+function PulizieSpese({ client, year }) {
+  const pz = usePulizie();
+  if (!pz.services[client.id]?.pulizie) return null;
+  const apts = pz.apartments.filter((a) => a.clientId === client.id);
+  const done = pz.cleanings.filter((c) => c.status === "fatta" && c.date.startsWith(String(year)) && apts.some((a) => a.id === c.apartmentId));
+  const price = (c) => Number(apts.find((a) => a.id === c.apartmentId)?.price) || 0;
+  const tot = done.reduce((t, c) => t + price(c), 0);
+  const perMonth = Array(12).fill(null).map(() => ({ n: 0, v: 0 }));
+  done.forEach((c) => { const m = Number(c.date.slice(5, 7)) - 1; perMonth[m].n++; perMonth[m].v += price(c); });
+  const perApt = apts.map((a) => ({ a, n: done.filter((c) => c.apartmentId === a.id).length })).filter((x) => x.n);
+  return (
+    <div className="border border-gray-200 rounded-2xl p-4 mb-5">
+      <div className="flex items-start justify-between">
+        <div>
+          <div className="font-bold text-gray-900 text-sm">Pulizie {year}</div>
+          <div className="text-[11px] text-gray-400">Separate dalla biancheria · IVA esclusa</div>
+        </div>
+        <div className="text-right">
+          <div className="text-xl font-bold text-gray-900">{euro(tot)}</div>
+          <div className="text-[11px] text-gray-500">{done.length} pulizie</div>
+        </div>
+      </div>
+      {perApt.length > 0 && (
+        <div className="mt-3 space-y-1">
+          {perApt.map(({ a, n }) => (
+            <div key={a.id} className="flex justify-between text-xs text-gray-600"><span>{a.name} · {n} × {euro(Number(a.price) || 0)}</span><b>{euro(n * (Number(a.price) || 0))}</b></div>
+          ))}
+        </div>
+      )}
+      {done.length > 0 && (
+        <div className="mt-3 pt-3 border-t border-gray-100 grid grid-cols-4 gap-1">
+          {perMonth.map((m, i) => (m.n ? (
+            <div key={i} className="text-[11px] text-gray-600 bg-gray-50 rounded-lg px-2 py-1"><div className="font-semibold">{MONTH_NAMES[i]}</div>{m.n} · {euro(m.v)}</div>
+          ) : null))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Riepilogo del cliente: consegne e spese dell'anno in corso, mese per mese
 function ClientYearDashboard({ client, orders, onOpenOrder }) {
   const year = new Date().getFullYear();
@@ -6401,6 +6442,8 @@ function ClientYearDashboard({ client, orders, onOpenOrder }) {
         </div>
       </div>
 
+      <PulizieSpese client={client} year={year} />
+
       {sorted.length === 0 ? (
         <p className="text-gray-400 text-sm py-8 text-center">Nessuna consegna quest'anno.</p>
       ) : (
@@ -6450,7 +6493,6 @@ function ClienteDashboard({ data, client, actions }) {
     .filter((o) => o.clientId === client.id)
     .sort((a, b) => b.id - a.id);
   const active = myOrders.filter((o) => o.status !== "consegnato").length;
-  const confermati = myOrders.filter((o) => o.status === "pronto" || o.status === "programmato").length;
   const daSaldare = myOrders.filter((o) => o.status === "consegnato" && o.paymentStatus === "da_pagare");
   const myNotifications = (data.notifications || []).filter(
     (n) => n.clientId === client.id && n.audience !== "staff"
@@ -6468,7 +6510,7 @@ function ClienteDashboard({ data, client, actions }) {
   const bottomItems = [
     { key: "ordini", label: "Biancheria", icon: <Shirt size={18} /> },
     { key: "riepilogo", label: "Riepilogo", icon: <BarChart3 size={18} /> },
-    ...(extra.pulizie ? [{ key: "pulizie", label: "Pulizie", icon: <Sparkles size={18} />, badge: (pendingReview(pulizieState, client.id) ? 1 : 0) + pulizieState.notifications.filter((n) => n.to === `client:${client.id}` && !n.read && n.kind === "segnalazione").length }] : []),
+    ...(extra.pulizie ? [{ key: "pulizie", label: "Pulizie", icon: <Sparkles size={18} />, badge: (pendingReview(pulizieState, client.id) ? 1 : 0) + pulizieState.notifications.filter((n) => n.to === `client:${client.id}` && !n.read && ["segnalazione", "conferma"].includes(n.kind)).length }] : []),
     ...(extra.guida
       ? [{ key: "guida", label: "Guida", icon: <BookOpen size={18} />, badge: pulizieState.requests.filter((r) => r.status === "nuova" && pulizieState.apartments.some((a) => a.id === r.apartmentId && a.clientId === client.id)).length }]
       : []),
@@ -6670,7 +6712,6 @@ function ClienteDashboard({ data, client, actions }) {
 
         <div className="flex gap-4 mb-6">
           <StatCard value={active} label="Ordini Attivi" />
-          <StatCard value={confermati} label="Confermati" valueClass="text-purple-600" />
         </div>
 
         <button

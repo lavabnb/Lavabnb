@@ -75,6 +75,8 @@ function demoState() {
     { id: "n-1", to: "cleaner:cl-1", kind: "turno", text: "Nuova pulizia assegnata: App. Mestre", date: new Date(Date.now() - 36e5 * 3).toISOString(), read: false },
     { id: "n-2", to: "cleaner:cl-1", kind: "mancia", text: "Un ospite di App. Mestre ha aperto il tuo link PayPal per lasciarti una mancia", date: new Date(Date.now() - 36e5 * 20).toISOString(), read: false },
     { id: "n-4", to: "admin", kind: "fatta", ref: "cleaning:c-4", text: "App. Mestre: straordinario di 45 min e danni segnalati", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
+    { id: "n-6", to: "admin", kind: "conferma", ref: "cleaning:c-11", text: "App. Mira: data bloccata, la pulizia va fatta?", date: new Date().toISOString(), read: false },
+    { id: "n-7", to: "client:1", kind: "conferma", ref: "cleaning:c-11", text: "App. Mira: data bloccata, la pulizia va fatta?", date: new Date().toISOString(), read: false },
     { id: "n-5", to: "client:1", kind: "segnalazione", ref: "cleaning:c-4", text: "App. Mestre: straordinario di 45 min e danni segnalati", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
     { id: "n-3", to: "cleaner:cl-1", kind: "voto", text: "B&B Casa Marina ti ha dato 4 stelle", date: new Date(Date.now() - 864e5 * 31).toISOString(), read: true },
   ],
@@ -131,6 +133,8 @@ function demoState() {
     { id: "c-7", apartmentId: "apt-2", date: iso(2), time: "11:00", source: "Airbnb", guests: 2, cleanerId: "cl-2", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
     { id: "c-8", apartmentId: "apt-1", date: iso(4), time: "10:00", source: "Booking", cleanerId: null, helpers: [], status: "da_assegnare", checklist: {} },
     { id: "c-9", apartmentId: "apt-2", date: iso(1), time: "11:00", source: "Airbnb", cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
+    { id: "c-11", apartmentId: "apt-2", date: iso(5), time: "11:00", source: "Smoobu · data bloccata", status: "da_confermare", cleanerId: null, helpers: [], checklist: {} },
+    { id: "c-12", apartmentId: "apt-2", date: iso(-3), time: "11:00", source: "Airbnb", guests: 2, cleanerId: "cl-2", status: "assegnata", helpers: [], checklist: {} },
     { id: "c-10", apartmentId: "apt-1", date: iso(1), time: "10:00", source: "Booking", guests: 4, cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
     { id: "c-11", apartmentId: "apt-1", date: iso(6), time: "10:00", source: "Airbnb", cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
     { id: "c-12", apartmentId: "apt-2", date: iso(11), time: "11:00", source: "Airbnb", cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
@@ -395,6 +399,31 @@ export function cancelCleaning(cleaningId) {
     return n;
   });
 }
+// Data bloccata nel calendario: la lavanderia o l'host decidono se la pulizia va fatta (sì → si assegna come le altre)
+export function confirmBlocked(cleaningId, yes) {
+  update((s) => {
+    const c0 = s.cleanings.find((c) => c.id === cleaningId);
+    if (!c0 || c0.status !== "da_confermare") return s;
+    const apt = s.apartments.find((a) => a.id === c0.apartmentId);
+    const ref = `cleaning:${cleaningId}`;
+    let n = { ...s, notifications: s.notifications.map((x) => (x.ref === ref && x.kind === "conferma" ? { ...x, read: true } : x)) };
+    if (!yes) return { ...n, cleanings: n.cleanings.map((c) => (c.id === cleaningId ? { ...c, status: "annullata", report: { ...(c.report || {}), blockAnswer: "no" } } : c)) };
+    const { cleanerId, assignedBy } = pickCleaner(n, apt, c0.date, c0.time);
+    n = { ...n, cleanings: n.cleanings.map((c) => (c.id === cleaningId ? { ...c, cleanerId, assignedBy, status: cleanerId ? "assegnata" : "da_assegnare", report: { ...(c.report || {}), blockAnswer: "si" } } : c)) };
+    if (cleanerId) n = withNotify(n, `cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${dmy(c0.date)}`, ref);
+    else n = withNotify(n, "admin", "assegnare", `Pulizia da assegnare: ${apt.name}, ${dmy(c0.date)}`, ref);
+    return n;
+  });
+}
+// Pulizia passata segnata come fatta dalla lavanderia (es. l'addetta non l'ha chiusa dall'app o l'ha fatta qualcun altro)
+export function markDoneByAdmin(cleaningId, { cleanerId = null, name = "" } = {}) {
+  update((s) => ({
+    ...s,
+    cleanings: s.cleanings.map((c) => (c.id === cleaningId
+      ? { ...c, status: "fatta", endedAt: c.endedAt || `${c.date}T12:00:00.000Z`, cleanerId: cleanerId || (name.trim() ? null : c.cleanerId), report: { ...(c.report || {}), manual: true, doneBy: name.trim() || s.cleaners.find((x) => x.id === cleanerId)?.name || "", by: cleanerId || null } }
+      : c)),
+  }));
+}
 export function removeHelper(cleaningId, cleanerId) {
   update((s) => ({ ...s, cleanings: s.cleanings.map((c) => (c.id === cleaningId ? { ...c, helpers: (c.helpers || []).filter((h) => h.cleanerId !== cleanerId) } : c)) }));
 }
@@ -639,7 +668,7 @@ export function kitStatus(s, apt) {
   const cap = beds.double * 2 + beds.single;
   const forecast = [];
   let lowAt = null;
-  s.cleanings.filter((c) => c.apartmentId === apt.id && !["fatta", "annullata"].includes(c.status)).sort((a, b) => a.date.localeCompare(b.date)).forEach((c) => {
+  s.cleanings.filter((c) => c.apartmentId === apt.id && !["fatta", "annullata", "da_confermare"].includes(c.status)).sort((a, b) => a.date.localeCompare(b.date)).forEach((c) => {
     const est = !c.guests;
     const p = piecesFor(est ? { ...c, guests: cap } : c, apt, kit) || {};
     Object.entries(p).forEach(([id, n]) => { run[id] = (run[id] || 0) - n; });
@@ -660,7 +689,7 @@ export function missingFor(apt, kit, counted) {
   return out;
 }
 // Prossimo check-out dopo oggi (la pulizia di oggi è quella in cui si fa l'inventario)
-const nextCheckout = (s, aptId) => s.cleanings.filter((c) => c.apartmentId === aptId && !["fatta", "annullata"].includes(c.status) && c.date > iso(0)).sort((a, b) => a.date.localeCompare(b.date))[0];
+const nextCheckout = (s, aptId) => s.cleanings.filter((c) => c.apartmentId === aptId && !["fatta", "annullata", "da_confermare"].includes(c.status) && c.date > iso(0)).sort((a, b) => a.date.localeCompare(b.date))[0];
 // Inventario pezzo per pezzo (addetta o host): calcola cosa manca e programma la consegna al prossimo check-out
 export function saveInventory(aptId, items, byName) {
   update((s) => {

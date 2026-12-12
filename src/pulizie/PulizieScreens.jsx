@@ -101,6 +101,7 @@ function Avatar({ name, size = "w-10 h-10 text-sm" }) {
 }
 const STATUS_BADGE = {
   da_assegnare: { label: "Da assegnare", cls: "bg-rose-50 text-rose-700" },
+  da_confermare: { label: "Data bloccata: da confermare", cls: "bg-amber-50 text-amber-800" },
   assegnata: { label: "Assegnata", cls: "bg-blue-50 text-blue-700" },
   fatta: { label: "Fatta", cls: "bg-gray-100 text-gray-600" },
   annullata: { label: "Annullata", cls: "bg-gray-100 text-gray-500 line-through" },
@@ -230,7 +231,7 @@ function ReportBox({ c, apt, forHost }) {
       {!forHost && <div className="text-sm text-gray-700">Ore: <b>{flat != null ? P.hm(flat) : "forfait non impostato"}</b>{r.extraMin ? <> + <b>{P.hm(r.extraMin)} extra</b></> : null}</div>}
       {r.extraMin ? <div className="text-sm text-gray-800 mt-1"><b>Straordinario:</b> {r.extraNote || "—"}{forHost ? ` (${P.hm(r.extraMin)})` : ""}</div> : null}
       {r.damages ? <div className="text-sm text-rose-800 mt-1 flex gap-1.5"><AlertTriangle size={15} className="shrink-0 mt-0.5" /><span><b>Danni/problemi:</b> {r.damages}</span></div> : null}
-      <div className="text-[11px] text-gray-500 mt-1">Segnalato da {who}</div>
+      <div className="text-[11px] text-gray-500 mt-1">{r.manual ? `Segnata fatta dalla lavanderia · ${r.doneBy || who}` : `Segnalato da ${who}`}</div>
       {forHost && (r.extraMin || r.damages) ? <p className="text-[11px] text-amber-800 mt-2">Se vuoi, puoi addebitare questi costi all'ospite.</p> : null}
     </div>
   );
@@ -436,6 +437,42 @@ function NewsList({ to, kinds, onOpen }) {
         </div>
       ))}
       {list.length > 5 && <button onClick={() => P.markRead(to, kinds)} className="text-[11px] font-semibold text-gray-600">Togli tutti ({list.length})</button>}
+    </div>
+  );
+}
+// Data bloccata (non prenotazione): si chiede se la pulizia va fatta
+function BlockedConfirm({ c }) {
+  if (c.status !== "da_confermare") return null;
+  return (
+    <div className="border-2 border-amber-400 bg-amber-50 rounded-2xl p-4 mb-3">
+      <div className="text-sm font-bold text-amber-900 flex items-center gap-2"><AlertTriangle size={15} /> Data bloccata, non è una prenotazione</div>
+      <p className="text-xs text-amber-900 mt-1">Le date sono state bloccate nel calendario (manutenzione, uso personale…). La pulizia non è stata assegnata: serve farla?</p>
+      <div className="flex gap-2 mt-3">
+        <button onClick={() => P.confirmBlocked(c.id, false)} className="flex-1 border border-amber-400 bg-white rounded-xl py-2.5 text-sm font-semibold text-amber-900">Non serve</button>
+        <button onClick={() => P.confirmBlocked(c.id, true)} className="flex-1 bg-gray-900 text-white rounded-xl py-2.5 text-sm font-bold">Sì, va fatta</button>
+      </div>
+    </div>
+  );
+}
+// Pulizia passata non chiusa: la lavanderia la segna fatta scegliendo l'addetta o scrivendo il nome
+function AdminMarkDone({ c }) {
+  const s = P.usePulizie();
+  const [who, setWho] = useState(c.cleanerId || "");
+  const [name, setName] = useState("");
+  if (c.status === "fatta" || c.status === "annullata" || c.status === "da_confermare" || c.date > P.todayISO()) return null;
+  const ok = who === "altro" ? name.trim() : who;
+  return (
+    <div className="border border-gray-900 rounded-2xl p-4 mb-3">
+      <div className="text-sm font-bold text-gray-900">Pulizia passata non chiusa</div>
+      <p className="text-xs text-gray-500 mb-2">Se è stata fatta, segnala tu: scegli chi l'ha fatta o scrivi il nome.</p>
+      <select value={who} onChange={(e) => setWho(e.target.value)} className="w-full border border-gray-300 rounded-xl px-3 py-2.5 text-sm bg-white mb-2">
+        <option value="">Chi l'ha fatta?</option>
+        {s.cleaners.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+        <option value="altro">Altra persona (scrivi il nome)</option>
+      </select>
+      {who === "altro" && <Input placeholder="Nome e cognome" value={name} onChange={(e) => setName(e.target.value)} />}
+      <button disabled={!ok} onClick={() => P.markDoneByAdmin(c.id, who === "altro" ? { name } : { cleanerId: who })} className="w-full mt-2 bg-gray-900 disabled:bg-gray-300 text-white rounded-xl py-2.5 text-sm font-bold">Segna come fatta</button>
+      {who === "altro" && <p className="text-[11px] text-gray-500 mt-1">Con un nome scritto a mano le ore non vanno nel conteggio di nessuna addetta.</p>}
     </div>
   );
 }
@@ -674,7 +711,7 @@ export function PulizieAdminScreen({ clients, onCreateOrder }) {
       <Header title="Pulizie" subtitle={`${activeClients.length} clienti · ${serviceApts.length} appartamenti con servizio attivo`} />
       <SaveBanner />
       <SqlV3Banner />
-      <NewsList to="admin" kinds={["fatta", "kit"]} onOpen={openRef} />
+      <NewsList to="admin" kinds={["conferma", "fatta", "kit"]} onOpen={openRef} />
       {(toAssign.length > 0 || toPay.length > 0) && (
         <div className="space-y-2 mb-4">
           {toAssign.length > 0 && (
@@ -873,11 +910,14 @@ function AdminCleaningDetail({ cleaning: c, clients, onBack }) {
     <div className="px-6 pt-5 pb-8">
       <Header title={apt.name} subtitle={`${client?.name || ""} · ${dayLabel(c.date)} · ${c.time} · da ${c.source}${c.guests ? ` · ${c.guests} ospiti` : ""}`} onBack={onBack} right={<Badge kind={c.status} />} />
       {c.note && <div className="border border-amber-200 bg-amber-50 rounded-2xl p-3 mb-3 text-sm text-amber-800"><b>Nota dell'host:</b> {c.note}</div>}
+      <BlockedConfirm c={c} />
+      <AdminMarkDone c={c} />
       <ReportBox c={c} apt={apt} />
       <BedsBox c={c} apt={apt} />
       <MapLink apt={apt} />
-      {c.status !== "fatta" && c.status !== "annullata" && <CancelCleaning cleaning={c} onDone={onBack} />}
+      {c.status !== "fatta" && c.status !== "annullata" && c.status !== "da_confermare" && <CancelCleaning cleaning={c} onDone={onBack} />}
 
+      {c.status !== "da_confermare" && <>
       <div className="border border-gray-200 rounded-2xl p-4 mb-3">
         <div className="text-sm font-bold text-gray-900 mb-2">Addetta</div>
         <select value={c.cleanerId || ""} onChange={(e) => P.assignCleaner(c.id, e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm bg-white">
@@ -927,6 +967,7 @@ function AdminCleaningDetail({ cleaning: c, clients, onBack }) {
           )
         )}
       </div>
+      </>}
 
 
     </div>
@@ -1041,7 +1082,7 @@ export function PulizieHostScreen({ client }) {
     <div className="px-6 pt-5 pb-8 relative">
       <Header title="Pulizie" subtitle="Generate dai calendari dei tuoi annunci" />
       <SaveBanner />
-      <NewsList to={`client:${client.id}`} kinds={["segnalazione"]} onOpen={(ref) => { const [k, id] = String(ref).split(":"); if (k === "cleaning" && s.cleanings.some((c) => c.id === id)) setDetailId(id); }} />
+      <NewsList to={`client:${client.id}`} kinds={["conferma", "segnalazione"]} onOpen={(ref) => { const [k, id] = String(ref).split(":"); if (k === "cleaning" && s.cleanings.some((c) => c.id === id)) setDetailId(id); }} />
       <BedsPrompt apts={myApts} />
       <Tabs items={[{ key: "calendario", label: "Calendario" }, { key: "impostazioni", label: "Impostazioni" }]} active={tab} onChange={setTab} />
 
@@ -1104,6 +1145,7 @@ function CleaningDetail({ cleaning: c, onBack }) {
           </div>
         </div>
       </div>
+      <BlockedConfirm c={c} />
       <ReportBox c={c} apt={apt} forHost />
       <BedsBox c={c} apt={apt} />
       {(c.helpers || []).length > 0 && (
@@ -1961,14 +2003,18 @@ export function AddettaView({ cleanerId, onLogout }) {
             );
           })}
         </div>
-        {open.status !== "fatta" && (
-          <button
-            onClick={() => all && setFinishing(true)}
-            className={`w-full rounded-xl py-3.5 font-bold mb-4 ${all ? "bg-gray-900 text-white" : "bg-gray-200 text-gray-400"}`}
-          >
-            {all ? "Segna come fatta" : `Completa la checklist (${done}/${s.checklist.length})`}
-          </button>
-        )}
+        {open.status !== "fatta" && (() => {
+          const invTodo = (open.report || {}).invAsk && !(open.report || {}).invDone;
+          const ready = all && !invTodo;
+          return (
+            <button
+              onClick={() => ready && setFinishing(true)}
+              className={`w-full rounded-xl py-3.5 font-bold mb-4 ${ready ? "bg-gray-900 text-white" : "bg-gray-200 text-gray-400"}`}
+            >
+              {!all ? `Completa la checklist (${done}/${s.checklist.length})` : invTodo ? "Prima fai l'inventario (qui sotto)" : "Segna come fatta"}
+            </button>
+          );
+        })()}
         <KitPanel apt={a} byName={me?.name || "Addetta"} />
         {finishing && <CompleteSheet cleaning={open} cleanerId={cleanerId} onClose={() => setFinishing(false)} />}
       </div>
@@ -2221,7 +2267,9 @@ function TurniCalendar({ cleanings: allCleanings, apt, onOpen, variant = "addett
                   <div className={`text-xs mt-0.5 font-semibold ${c.guests || (c.report || {}).beds ? "text-gray-700" : "text-gray-400"}`}>{guestsKitsText(c, a, kitOfApt(a))}</div>
                   {(c.report || {}).invAsk && !done ? <div className="mt-1"><span className="text-[11px] font-bold bg-blue-100 text-blue-800 rounded-full px-2 py-0.5">Fai l'inventario</span></div> : null}
                   {done && ((c.report || {}).extraMin || (c.report || {}).damages) ? <div className="mt-1"><span className="text-[11px] font-bold bg-amber-100 text-amber-800 rounded-full px-2 py-0.5">{(c.report || {}).damages ? "Danni segnalati" : "Straordinario"}</span></div> : null}
-                  {variant === "gestione" && !done && (
+                  {c.status === "da_confermare" ? (
+                    <div className="mt-1"><span className="text-[11px] font-bold bg-amber-100 text-amber-800 rounded-full px-2 py-0.5">Data bloccata: da confermare</span></div>
+                  ) : variant === "gestione" && !done && (
                     c.cleanerId ? (
                       <div className="text-xs text-gray-700 mt-1 flex items-center gap-1"><User size={12} /> {cleanerName(c.cleanerId)}{(c.helpers || []).length ? ` + ${c.helpers.length} aiuto` : ""}</div>
                     ) : (
@@ -2232,7 +2280,7 @@ function TurniCalendar({ cleanings: allCleanings, apt, onOpen, variant = "addett
                     <div className="mt-1"><span className="text-[11px] font-bold bg-blue-50 text-blue-700 rounded-full px-2 py-0.5">Aiuto{c.cleanerId ? ` a ${cleanerName(c.cleanerId).split(" ")[0]}` : ""}</span></div>
                   )}
                   {done ? (
-                    <div className="text-[11px] text-emerald-600 font-semibold mt-1 flex items-center gap-1"><Check size={12} /> Fatta{variant === "gestione" && c.cleanerId ? ` da ${cleanerName(c.cleanerId)}` : ""}</div>
+                    <div className="text-[11px] text-emerald-600 font-semibold mt-1 flex items-center gap-1"><Check size={12} /> Fatta{variant === "gestione" && ((c.report || {}).doneBy || c.cleanerId) ? ` da ${(c.report || {}).doneBy || cleanerName(c.cleanerId)}` : ""}</div>
                   ) : variant === "addetta" ? (
                     <div className="text-[11px] text-gray-500 mt-1 flex items-center gap-1"><Shirt size={12} /> {a.kit || "Kit da definire"}</div>
                   ) : null}

@@ -58,7 +58,8 @@ export default function InvoiceBuilder({ client, orders, onBack }) {
     const inv = F.invoicedOrderIds(fs);
     return orders.filter((o) => o.clientId === client.id && o.status === "consegnato" && !inv.has(o.id));
   }, [orders, client.id, fs]);
-  const aptIds = ps.apartments.filter((a) => a.clientId === client.id).map((a) => a.id);
+  // Pulizie gestite dall'host con le sue addette: la lavanderia non le fattura
+  const aptIds = ps.services[client.id]?.mode === "host" ? [] : ps.apartments.filter((a) => a.clientId === client.id).map((a) => a.id);
   const doneCleanings = useMemo(() => {
     const inv = F.invoicedCleaningIds(fs);
     return ps.cleanings.filter((c) => aptIds.includes(c.apartmentId) && c.status === "fatta" && !inv.has(c.id));

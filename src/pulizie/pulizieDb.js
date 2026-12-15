@@ -8,12 +8,14 @@ export const hasSchemaV2 = () => schemaV2;
 // Aggiornamento "forfait e kit": colonne info (appartamenti), report e guests (pulizie), tabella pz_kit_events
 let schemaV3 = false;
 export const hasSchemaV3 = () => schemaV3;
+// Aggiornamento "pulizie gestite dall'host": pz_services.mode e pz_cleaners.owner_client_id
+let schemaV4 = false;
 const num = (v) => (v != null && v !== "" && !isNaN(Number(v)) ? Number(v) : v);
 const time5 = (t) => (t ? String(t).slice(0, 5) : t);
 
 // ---------- Da database a app ----------
 const fromDb = {
-  cleaners: (r) => ({ id: r.id, userId: r.user_id, name: r.name, email: r.email, phone: r.phone || "", tipLinks: r.tip_links || [] }),
+  cleaners: (r) => ({ id: r.id, userId: r.user_id, name: r.name, email: r.email, phone: r.phone || "", tipLinks: r.tip_links || [], ownerClientId: r.owner_client_id || null }),
   apartments: (r) => ({
     id: r.id, clientId: num(r.client_id), name: r.name, address: r.address, icalLinks: r.ical_links || [],
     checkoutTime: time5(r.checkout_time), cleaningFrom: time5(r.cleaning_from), cleaningTo: time5(r.cleaning_to),
@@ -40,7 +42,7 @@ const fromDb = {
 
 // ---------- Da app a database ----------
 const toDb = {
-  cleaners: (c) => ({ id: c.id, name: c.name, email: (c.email || "").trim().toLowerCase(), phone: c.phone || "", tip_links: c.tipLinks || [] }),
+  cleaners: (c) => ({ id: c.id, name: c.name, email: (c.email || "").trim().toLowerCase(), phone: c.phone || "", tip_links: c.tipLinks || [], ...(schemaV4 ? { owner_client_id: c.ownerClientId || null } : {}) }),
   apartments: (a) => ({
     id: a.id, client_id: String(a.clientId), name: a.name, address: a.address, ical_links: a.icalLinks,
     checkout_time: a.checkoutTime, cleaning_from: a.cleaningFrom, cleaning_to: a.cleaningTo, kit: a.kit,
@@ -94,6 +96,8 @@ export async function loadAll() {
   ]);
   schemaV2 = !probe.error;
   schemaV3 = !probe3a.error && !probe3b.error && !kits.error;
+  const [p4a, p4b] = await Promise.all([neon.from("pz_services").select("mode").limit(1), neon.from("pz_cleaners").select("owner_client_id").limit(1)]);
+  schemaV4 = !p4a.error && !p4b.error;
   const firstError = [who, settings, services, cleaners, apartments, cleanings].find((r) => r.error);
   if (firstError) {
     const msg = firstError.error.message || "";
@@ -101,13 +105,14 @@ export async function loadAll() {
     return { ok: false, setupNeeded: missing, error: msg };
   }
   const svc = {};
-  (services.data || []).forEach((r) => { svc[r.client_id] = { pulizie: r.pulizie, guida: r.guida, kit: r.kit && Object.keys(r.kit).length ? r.kit : null }; });
+  (services.data || []).forEach((r) => { svc[r.client_id] = { pulizie: r.pulizie, guida: r.guida, kit: r.kit && Object.keys(r.kit).length ? r.kit : null, mode: r.mode || "lavanderia" }; });
   const gd = {};
   (guides.data || []).forEach((r) => { gd[r.apartment_id] = r.data || {}; });
   return {
     ok: true,
     schemaV2,
     schemaV3,
+    schemaV4,
     who: who.data || { role: null },
     data: {
       settings: (settings.data && settings.data[0] && settings.data[0].data) || {},
@@ -161,7 +166,7 @@ export async function deleteRows(collection, ids) {
   return error;
 }
 export async function saveService(clientId, v) {
-  const { error } = await neon.from("pz_services").upsert([{ client_id: String(clientId), pulizie: !!v.pulizie, guida: !!v.guida, ...(schemaV3 ? { kit: v.kit || {} } : {}) }], { onConflict: "client_id" });
+  const { error } = await neon.from("pz_services").upsert([{ client_id: String(clientId), pulizie: !!v.pulizie, guida: !!v.guida, ...(schemaV3 ? { kit: v.kit || {} } : {}), ...(schemaV4 ? { mode: v.mode || "lavanderia" } : {}) }], { onConflict: "client_id" });
   return error;
 }
 export async function saveSettings(settings) {

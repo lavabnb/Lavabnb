@@ -16,13 +16,19 @@ const nextId = () => (typeof crypto !== "undefined" && crypto.randomUUID ? crypt
 function withNotify(s, to, kind, text, ref = "") {
   return { ...s, notifications: [{ id: nextId("n"), to, kind, text, ref, date: new Date().toISOString(), read: false }, ...s.notifications] };
 }
+// Chi gestisce le pulizie del cliente: "lavanderia" (affidate: addette della lavanderia) o "host" (le gestisce lui con le sue addette)
+export function modeOf(s, clientId) { return s.services[clientId]?.mode === "host" ? "host" : "lavanderia"; }
+// Addette che possono fare le pulizie di quel cliente
+export function cleanersFor(s, clientId) {
+  return modeOf(s, clientId) === "host" ? s.cleaners.filter((c) => c.ownerClientId != null && String(c.ownerClientId) === String(clientId)) : s.cleaners.filter((c) => !c.ownerClientId);
+}
 // Assegnazione automatica: addetta preferita se libera a quell'ora, altrimenti l'addetta con meno pulizie quel giorno
 function pickCleaner(s, apt, date, time) {
-  if (!s.settings.autoAssign) return { cleanerId: null, assignedBy: null };
+  if (!s.settings.autoAssign && modeOf(s, apt.clientId) !== "host") return { cleanerId: null, assignedBy: null };
   const busy = (id) => s.cleanings.some((c) => c.date === date && c.time === time && (c.cleanerId === id || (c.helpers || []).some((h) => h.cleanerId === id)));
   if (apt.preferredCleanerId && !busy(apt.preferredCleanerId)) return { cleanerId: apt.preferredCleanerId, assignedBy: "preferita" };
   const load = (id) => s.cleanings.filter((c) => c.date === date && c.cleanerId === id).length;
-  const free = s.cleaners.filter((c) => !busy(c.id)).sort((a, b) => load(a.id) - load(b.id));
+  const free = cleanersFor(s, apt.clientId).filter((c) => !busy(c.id)).sort((a, b) => load(a.id) - load(b.id));
   return free[0] ? { cleanerId: free[0].id, assignedBy: "auto" } : { cleanerId: null, assignedBy: null };
 }
 function createCleaning(s, apt, date, time, source, note) {
@@ -103,6 +109,8 @@ function demoState() {
       id: "cl-2", name: "Anna Bianchi", email: "anna@esempio.it", phone: "+39 333 444 5566",
       tipLinks: [{ id: "t3", label: "Revolut", url: "https://revolut.me/annab" }],
     },
+    // Addetta di un host (si vede solo se il cliente gestisce da sé le pulizie)
+    { id: "cl-h1", name: "Lucia Ferro", email: "lucia@esempio.it", phone: "+39 340 111 2233", tipLinks: [], ownerClientId: "1" },
   ],
   apartments: [
     {
@@ -295,6 +303,7 @@ export async function loadFromDb() {
     ...emptyState(), ...res.data, settings: { ...emptyState().settings, ...res.data.settings }, me: res.who, loaded: true,
     needsSqlUpdate: !res.schemaV2,
     needsSqlV3: !res.schemaV3,
+    needsSqlV4: !res.schemaV4,
   };
   emit();
   persistOn = true;
@@ -365,8 +374,25 @@ export function bonusesOf(s, cleanerId) {
     .filter((r) => r.rating === 5 && (!cleanerId || r.cleanerId === cleanerId))
     .map((r) => ({ review: r, amount: r.bonus ?? s.settings.bonusPerFive, paid: !!r.bonusPaid }));
 }
-export function addCleaner({ name, email, phone }) {
-  update((s) => ({ ...s, cleaners: [...s.cleaners, { id: nextId(), name: name.trim(), email: (email || "").trim().toLowerCase(), phone: (phone || "").trim(), tipLinks: [] }] }));
+export function addCleaner({ name, email, phone, ownerClientId = null }) {
+  update((s) => ({ ...s, cleaners: [...s.cleaners, { id: nextId(), name: name.trim(), email: (email || "").trim().toLowerCase(), phone: (phone || "").trim(), tipLinks: [], ownerClientId: ownerClientId == null ? null : String(ownerClientId) }] }));
+}
+// L'host toglie una sua addetta (le pulizie già assegnate a lei tornano da assegnare)
+export function removeOwnCleaner(cleanerId) {
+  update((s) => ({
+    ...s,
+    cleaners: s.cleaners.filter((c) => c.id !== cleanerId),
+    cleanings: s.cleanings.map((c) => (c.cleanerId === cleanerId && !["fatta", "annullata"].includes(c.status) ? { ...c, cleanerId: null, assignedBy: null, status: c.status === "da_confermare" ? c.status : "da_assegnare" } : c)),
+  }));
+}
+// Compenso concordato dall'host con la sua addetta (pulizie gestite dall'host)
+export function cleanerPayOf(apt) { const v = Number(apt?.info?.cleanerPay); return v > 0 ? v : null; }
+export function hostPayFor(s, cleanerId, month) {
+  const rows = s.cleanings.filter((c) => c.status === "fatta" && c.date.startsWith(month) && c.cleanerId === cleanerId).map((c) => {
+    const apt = s.apartments.find((a) => a.id === c.apartmentId);
+    return { id: c.id, date: c.date, label: apt?.name || "", pay: cleanerPayOf(apt) };
+  });
+  return { rows, total: rows.reduce((t, r) => t + (r.pay || 0), 0), missing: rows.filter((r) => r.pay == null).length };
 }
 export function assignCleaner(cleaningId, cleanerId) {
   update((s) => {
@@ -622,14 +648,16 @@ export function mapsHref(apt) {
 // Composizione standard (modificabile dalla lavanderia per ogni cliente), per pezzo del catalogo:
 //   d = per ogni letto matrimoniale preparato, s = per ogni letto singolo, g = per ogni ospite (bagno), c = una volta a pulizia
 export function defaultKit(catalog = []) {
-  const find = (re) => catalog.find((it) => re.test(it.name || ""));
+  // Solo capi da camera e bagno (esclusi teli massaggio, spa, piscina…)
+  const ok = catalog.filter((it) => !/massagg|spa\b|piscin|cucina|tovagl|accappat/i.test(it.name || ""));
+  const find = (re) => ok.find((it) => re.test(it.name || ""));
   const comp = {};
   const put = (it, f) => { if (it) comp[it.id] = { name: it.name, d: 0, s: 0, g: 0, c: 0, ...(comp[it.id] || {}), ...f }; };
   put(find(/lenzuol.*matrim/i), { d: 2 });
   put(find(/lenzuol.*singol/i), { s: 2 });
   put(find(/federa/i), { d: 2, s: 1 });
   put(find(/asciugaman.*viso|viso/i), { g: 1 });
-  put(find(/telo.*(doccia|bagno)|telo/i), { g: 1 });
+  put(find(/telo.*(doccia|bagno)/i), { g: 1 });
   put(find(/tappetin|scendibagno/i), { c: 1 });
   return { target: 4, oddExtra: true, comp };
 }

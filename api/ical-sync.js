@@ -77,12 +77,20 @@ async function notify(recipient, kind, text, ref = "") {
 }
 
 // Stessa regola dell'app: addetta preferita se libera a quell'ora, altrimenti l'addetta libera con meno pulizie quel giorno
+// Chi gestisce le pulizie del cliente: "host" (sue addette) o "lavanderia" (se la colonna non c'è ancora: lavanderia)
+async function modeOf(clientId) {
+  const r = await q(`select mode from pz_services where client_id = $1`, [String(clientId)]).catch(() => []);
+  return r[0]?.mode === "host" ? "host" : "lavanderia";
+}
 async function pickCleaner(settings, apt, date, time) {
-  if (settings.autoAssign === false) return { cleanerId: null, assignedBy: null };
+  const mode = await modeOf(apt.client_id);
+  if (settings.autoAssign === false && mode !== "host") return { cleanerId: null, assignedBy: null };
   const day = await q(`select cleaner_id, time, helpers from pz_cleanings where date = $1 and status <> 'annullata'`, [date]);
   const busy = (id) => day.some((c) => c.time === time && (c.cleaner_id === id || (c.helpers || []).some((h) => h.cleanerId === id)));
   if (apt.preferred_cleaner_id && !busy(apt.preferred_cleaner_id)) return { cleanerId: apt.preferred_cleaner_id, assignedBy: "preferita" };
-  const cleaners = await q(`select id from pz_cleaners`);
+  // Solo le addette giuste: quelle dell'host se le gestisce lui, altrimenti quelle della lavanderia
+  const all = await q(`select id, owner_client_id from pz_cleaners`).catch(() => q(`select id from pz_cleaners`));
+  const cleaners = all.filter((c) => (mode === "host" ? String(c.owner_client_id || "") === String(apt.client_id) : !c.owner_client_id));
   const load = (id) => day.filter((c) => c.cleaner_id === id).length;
   const free = cleaners.filter((c) => !busy(c.id)).sort((a, b) => load(a.id) - load(b.id));
   return free[0] ? { cleanerId: free[0].id, assignedBy: "auto" } : { cleanerId: null, assignedBy: null };

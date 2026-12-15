@@ -18,6 +18,7 @@ import {
   Trash2,
   LogOut,
   ChevronDown,
+  ChevronUp,
   Settings,
   X,
   Sparkles,
@@ -2446,6 +2447,8 @@ function ArchivioScreen({ orders, clients, onBack, onOpenDetail }) {
 // Vista "Giorno": consegne da fare e fatte in un giorno, senza prezzi (diventerà la vista autista)
 function DeliveryDayView({ orders, clients, onMarkDelivered, onOpenDetail }) {
   const [day, setDay] = useState(isoToday());
+  // Indirizzo e pezzi si aprono solo su richiesta, così la lista resta corta
+  const [openIds, setOpenIds] = useState({});
   const today = isoToday();
   const clientName = (id) => getClientName(clients, id);
   const dayOrders = orders
@@ -2537,27 +2540,37 @@ function DeliveryDayView({ orders, clients, onMarkDelivered, onOpenDetail }) {
                 {done ? "✓ Consegnato" : "Da consegnare"}
               </span>
             </div>
-            {o.addressSnapshot && (
-              <a
-                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.addressSnapshot)}`}
-                target="_blank"
-                rel="noreferrer"
-                className="block mt-2 text-sm text-gray-700 underline decoration-gray-300"
-              >
-                {o.addressSnapshot}
-              </a>
-            )}
-            {extra.length > 0 && <div className="text-xs text-gray-500">{extra.join(" • ")}</div>}
-            {o.addressNotes && <div className="text-xs text-gray-500 mt-0.5">Note: {o.addressNotes}</div>}
-            <div className="mt-3 bg-gray-50 rounded-xl px-3 py-2">
-              <div className="text-[11px] font-bold text-gray-400 uppercase mb-1">{pezzi} pezzi</div>
-              {o.items.map((it) => (
-                <div key={itemKey(it)} className="flex justify-between text-sm py-0.5">
-                  <span className="text-gray-700">{it.name}</span>
-                  <span className="font-semibold text-gray-900">×{it.qty}</span>
+            {openIds[o.id] && (
+              <>
+                {o.addressSnapshot && (
+                  <a
+                    href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(o.addressSnapshot)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="block mt-2 text-sm text-gray-700 underline decoration-gray-300"
+                  >
+                    {o.addressSnapshot}
+                  </a>
+                )}
+                {extra.length > 0 && <div className="text-xs text-gray-500">{extra.join(" • ")}</div>}
+                {o.addressNotes && <div className="text-xs text-gray-500 mt-0.5">Note: {o.addressNotes}</div>}
+                <div className="mt-3 bg-gray-50 rounded-xl px-3 py-2">
+                  {o.items.map((it) => (
+                    <div key={itemKey(it)} className="flex justify-between text-sm py-0.5">
+                      <span className="text-gray-700">{it.name}</span>
+                      <span className="font-semibold text-gray-900">×{it.qty}</span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              </>
+            )}
+            <button
+              onClick={() => setOpenIds((m) => ({ ...m, [o.id]: !m[o.id] }))}
+              className="mt-2 text-xs font-semibold text-gray-600 flex items-center gap-1"
+            >
+              {openIds[o.id] ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              {openIds[o.id] ? "Nascondi indirizzo e pezzi" : `Indirizzo e pezzi (${pezzi})`}
+            </button>
             <div className="flex gap-2 mt-3">
               {!done && (
                 <ConfirmDeliverButton

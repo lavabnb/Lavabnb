@@ -34,6 +34,8 @@ create table if not exists pz_services (
 );
 -- (aggiornamento dic 2026) kit di biancheria del cliente: {"target":4,"oddExtra":true,"comp":{"<id capo>":{"name":..,"d":2,"s":0,"g":0,"c":0}}}
 alter table pz_services add column if not exists kit jsonb not null default '{}'::jsonb;
+-- (aggiornamento dic 2026) chi gestisce le pulizie: 'lavanderia' (affidate) oppure 'host' (con le sue addette)
+alter table pz_services add column if not exists mode text not null default 'lavanderia';
 
 create table if not exists pz_cleaners (
   id text primary key default gen_random_uuid()::text,
@@ -44,6 +46,9 @@ create table if not exists pz_cleaners (
   tip_links jsonb not null default '[]'::jsonb,
   created_at timestamptz not null default now()
 );
+
+-- (aggiornamento dic 2026) addetta di un host (null = addetta della lavanderia)
+alter table pz_cleaners add column if not exists owner_client_id text;
 
 -- Addetta collegata all'utente attuale
 create or replace function pz_my_cleaner_id() returns text
@@ -349,6 +354,11 @@ create policy pz_cleaners_read on pz_cleaners for select to authenticated using 
 create policy pz_cleaners_staff on pz_cleaners for all to authenticated using (pz_is_staff()) with check (pz_is_staff());
 create policy pz_cleaners_self on pz_cleaners for update to authenticated
   using (id = pz_my_cleaner_id()) with check (id = pz_my_cleaner_id());
+-- L'host che gestisce da sé le pulizie aggiunge, modifica e toglie le sue addette
+create policy pz_cleaners_host on pz_cleaners for all to authenticated
+  using (owner_client_id in (select pz_my_client_ids()))
+  with check (owner_client_id in (select pz_my_client_ids())
+    and exists (select 1 from pz_services sv where sv.client_id = owner_client_id and sv.mode = 'host'));
 
 -- Appartamenti: lavanderia tutto, cliente i suoi, addetta legge quelli dove lavora
 create policy pz_apartments_read on pz_apartments for select to authenticated

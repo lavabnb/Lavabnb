@@ -180,7 +180,6 @@ function BedsBox({ c, apt }) {
   const beds = P.bedsOf(apt);
   const r = c.report || {};
   const b = r.beds || P.bedsFor(c.guests, beds, kit ? kit.oddExtra : true);
-  const pieces = P.piecesFor(c, apt, kit);
   return (
     <div className="border border-gray-200 rounded-2xl p-4 mb-3">
       <div className="flex items-center gap-4">
@@ -191,16 +190,9 @@ function BedsBox({ c, apt }) {
         </div>
       </div>
       {!beds && <p className="text-[11px] text-amber-700 mt-2">Letti dell'appartamento non ancora inseriti dall'host.</p>}
-      {beds && c.guests % 2 === 1 && kit?.oddExtra && !r.beds && <p className="text-[11px] text-amber-700 mt-2">Ospiti dispari: si prepara anche un letto in più, per sicurezza.</p>}
+      {beds && c.guests % 2 === 1 && (kit ? kit.oddExtra !== false : true) && !r.beds && <p className="text-[11px] text-amber-700 mt-2">{c.guests} ospiti (numero dispari): si prepara anche un letto in più, per sicurezza.</p>}
       {b?.over && <p className="text-[11px] text-rose-700 mt-2">Più ospiti ({c.guests}) dei posti letto ({b.cap}): verifica con l'host (divano letto?).</p>}
       {!c.guests && !r.beds && <p className="text-[11px] text-gray-500 mt-2">Ospiti della prossima prenotazione non indicati: l'addetta indica i letti preparati alla fine.</p>}
-      {pieces && (
-        <div className="mt-3 pt-3 border-t border-gray-100 grid grid-cols-2 gap-x-3 gap-y-1">
-          {Object.entries(pieces).map(([id, n]) => (
-            <div key={id} className="text-xs text-gray-700 flex justify-between"><span className="truncate">{nameOf(kit, id)}</span><b className="ml-2">{n}</b></div>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
@@ -306,7 +298,7 @@ function KitPanel({ apt, byName, admin, onCreateOrder }) {
         {st.inventory ? `Ultimo inventario il ${new Date(st.inventory.at).toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit" })} (${st.inventory.by})` : "Nessun inventario: il primo va fatto alla prossima pulizia."}
         {st.known && st.forecast.length ? ` · copre ${st.covered} delle prossime ${st.forecast.length} pulizie` : ""}
       </p>
-      {st.lowAt && !req && <p className="text-[11px] text-amber-800 mt-1">Inventario richiesto alla pulizia del {dayLabel(st.lowAt.date)}.</p>}
+      {st.lowAt && !req && <p className="text-[11px] text-amber-800 mt-1">Inventario richiesto alla pulizia di {dayLabel(st.lowAt.date).toLowerCase()}.</p>}
       {st.unknown > 0 && <p className="text-[11px] text-amber-700 mt-1">{st.unknown} pulizie senza letti indicati: il conto può essere sfasato fino al prossimo inventario.</p>}
       {req && (
         <div className="mt-3 border border-blue-200 bg-blue-50 rounded-xl p-3">
@@ -351,7 +343,7 @@ function BedsEditor({ apt, compact }) {
   );
   return (
     <div className={compact ? "" : "border border-gray-200 rounded-2xl p-4 mb-4"}>
-      {!compact && <div className="text-sm font-bold text-gray-900 mb-1">Letti</div>}
+      {!compact && <div className="text-sm font-bold text-gray-900 mb-1">Letti nell'appartamento</div>}
       <Row k="double" label="Letti matrimoniali" />
       <Row k="single" label="Letti singoli" />
       <p className="text-[11px] text-gray-500 mt-1">Posti letto: {b.double * 2 + b.single}. In base agli ospiti l'app indica quali letti preparare e quanta biancheria serve.</p>
@@ -604,6 +596,108 @@ function NotesBox({ c, from, by, readOnly }) {
     </div>
   );
 }
+// Pulizie gestite dall'host: le sue addette (si registrano nell'app come "Addetta" con la stessa email)
+function HostCleaners({ client }) {
+  const s = P.usePulizie();
+  const mine = s.cleaners.filter((c) => c.ownerClientId != null && String(c.ownerClientId) === String(client.id));
+  const [f, setF] = useState({ name: "", email: "", phone: "" });
+  const [open, setOpen] = useState(false);
+  const [err, setErr] = useState("");
+  const month = monthOf();
+  const add = () => {
+    if (!f.name.trim() || !/.+@.+\..+/.test(f.email)) return setErr("Scrivi nome ed email.");
+    if (s.cleaners.some((c) => c.email === f.email.trim().toLowerCase())) return setErr("Questa email è già registrata come addetta.");
+    P.addCleaner({ ...f, ownerClientId: client.id });
+    setF({ name: "", email: "", phone: "" }); setOpen(false); setErr("");
+  };
+  return (
+    <>
+      <p className="text-xs text-gray-500 mb-3">Le tue addette vedono solo le pulizie che assegni loro. Per entrare si registrano nell'app scegliendo "Addetta pulizie" con la stessa email che scrivi qui.</p>
+      {mine.length === 0 && <p className="text-sm text-gray-500 py-3 text-center">Nessuna addetta: aggiungi la persona che fa le tue pulizie.</p>}
+      {mine.map((cl) => {
+        const pay = P.hostPayFor(s, cl.id, month);
+        const upcoming = s.cleanings.filter((c) => c.cleanerId === cl.id && !["fatta", "annullata"].includes(c.status)).length;
+        return (
+          <div key={cl.id} className="border border-gray-200 rounded-2xl p-4 mb-2">
+            <div className="flex items-center gap-3">
+              <Avatar name={cl.name} />
+              <div className="flex-1 min-w-0">
+                <div className="font-bold text-gray-900">{cl.name}</div>
+                <div className="text-xs text-gray-500 truncate">{cl.email}{cl.phone ? ` · ${cl.phone}` : ""}</div>
+              </div>
+              {cl.phone && <a href={`tel:${cl.phone}`} className="w-9 h-9 rounded-full border border-gray-300 flex items-center justify-center" aria-label="Chiama"><Phone size={15} /></a>}
+            </div>
+            <div className="flex gap-2 mt-3 text-xs">
+              <span className="flex-1 bg-gray-50 rounded-lg px-2.5 py-1.5 text-gray-700">In programma: <b>{upcoming}</b></span>
+              <span className="flex-1 bg-gray-50 rounded-lg px-2.5 py-1.5 text-gray-700">{monthName(month).split(" ")[0]}: <b>{pay.rows.length} pulizie · {pay.total} €</b></span>
+            </div>
+            {pay.missing > 0 && <p className="text-[11px] text-amber-700 mt-1">Manca il compenso su qualche appartamento (Impostazioni → appartamento).</p>}
+            <button onClick={() => { if (window.confirm(`Togliere ${cl.name}? Le sue pulizie in programma tornano da assegnare.`)) P.removeOwnCleaner(cl.id); }} className="text-xs font-semibold text-rose-600 mt-2">Togli addetta</button>
+          </div>
+        );
+      })}
+      {open ? (
+        <div className="border border-gray-300 rounded-2xl p-4 space-y-2">
+          <Input placeholder="Nome e cognome" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+          <Input placeholder="Email (la usa per entrare nell'app)" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
+          <Input placeholder="Telefono" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} />
+          {err && <p className="text-sm text-rose-600">{err}</p>}
+          <div className="flex gap-2">
+            <button onClick={() => setOpen(false)} className="flex-1 border border-gray-300 rounded-xl py-2.5 text-sm font-semibold">Annulla</button>
+            <button onClick={add} className="flex-1 bg-gray-900 text-white rounded-xl py-2.5 text-sm font-bold">Aggiungi</button>
+          </div>
+        </div>
+      ) : (
+        <button onClick={() => setOpen(true)} className="w-full border border-gray-300 rounded-xl py-2.5 text-sm font-semibold text-gray-800 flex items-center justify-center gap-2"><Plus size={15} /> Aggiungi addetta</button>
+      )}
+    </>
+  );
+}
+// Assegnazione della pulizia dall'host (pulizie gestite dall'host)
+function HostAssignBox({ c, apt }) {
+  const s = P.usePulizie();
+  if (P.modeOf(s, apt.clientId) !== "host" || ["fatta", "annullata", "da_confermare"].includes(c.status)) return null;
+  const list = P.cleanersFor(s, apt.clientId);
+  return (
+    <div className="border border-gray-200 rounded-2xl p-4 mb-3">
+      <div className="text-sm font-bold text-gray-900 mb-2">Chi fa questa pulizia</div>
+      {list.length === 0 ? (
+        <p className="text-xs text-gray-500">Aggiungi prima la tua addetta nel tab "Addette".</p>
+      ) : (
+        <select value={c.cleanerId || ""} onChange={(e) => P.assignCleaner(c.id, e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm bg-white">
+          <option value="">— Scegli addetta —</option>
+          {list.map((cl) => <option key={cl.id} value={cl.id}>{cl.name}</option>)}
+        </select>
+      )}
+      {P.cleanerPayOf(apt) != null && <p className="text-[11px] text-gray-500 mt-2">Compenso concordato: {P.cleanerPayOf(apt)} € a pulizia</p>}
+    </div>
+  );
+}
+// Addetta di un host: compenso concordato con l'host per ogni pulizia fatta
+function HostPayPanel({ cleanerId }) {
+  const s = P.usePulizie();
+  const [month, setMonth] = useState(monthOf());
+  const shift = (d) => { const [y, m] = month.split("-").map(Number); setMonth(monthOf(new Date(y, m - 1 + d, 1))); };
+  const pay = P.hostPayFor(s, cleanerId, month);
+  return (
+    <div className="px-6 pt-5 pb-8">
+      <Header title="Compensi" subtitle="Concordati con l'host per ogni pulizia" />
+      <div className="flex items-center justify-between border border-gray-200 rounded-2xl px-2 py-2 mb-4">
+        <button onClick={() => shift(-1)} className="w-10 h-10 flex items-center justify-center" aria-label="Mese precedente"><ChevronLeft size={18} /></button>
+        <div className="font-bold text-gray-900 capitalize">{monthName(month)}</div>
+        <button onClick={() => shift(1)} className="w-10 h-10 flex items-center justify-center" aria-label="Mese successivo"><ChevronRight size={18} /></button>
+      </div>
+      <div className="grid grid-cols-2 gap-2 mb-4">
+        <div className="border border-gray-200 rounded-2xl p-3"><div className="text-[11px] text-gray-600">Pulizie</div><div className="text-lg font-bold text-gray-900">{pay.rows.length}</div></div>
+        <div className="border border-gray-200 rounded-2xl p-3"><div className="text-[11px] text-gray-600">Totale</div><div className="text-lg font-bold text-gray-900">{pay.total} €</div></div>
+      </div>
+      {pay.rows.map((r) => (
+        <div key={r.id} className="flex justify-between py-2 border-b border-gray-100 text-sm"><span>{dayLabel(r.date)} · {r.label}</span><b>{r.pay != null ? `${r.pay} €` : "da concordare"}</b></div>
+      ))}
+      {!pay.rows.length && <p className="text-sm text-gray-500 text-center py-6">Nessuna pulizia fatta in questo mese.</p>}
+    </div>
+  );
+}
 function SqlV3Banner() {
   const s = P.usePulizie();
   if (!s.needsSqlV3 || s.demo) return null;
@@ -613,10 +707,12 @@ function SqlV3Banner() {
 function KitSettingsCard({ client, catalog }) {
   const s = P.usePulizie();
   const cur = P.kitOf(s, client.id);
-  const kit = cur || P.defaultKit(catalog);
+  const kit = cur || P.defaultKit((catalog || []).filter((it) => client.pricing && client.pricing[it.id] !== undefined));
   const [open, setOpen] = useState(false);
   const save = (k) => P.setKitSettings(client.id, k);
-  const items = (catalog || []).filter((it) => /lenzuol|federa|asciugam|telo|tappet|copripiumino|scendibagno/i.test(`${it.name} ${it.category}`));
+  // Solo i capi del listino di questo cliente (da camera e bagno)
+  const listino = (catalog || []).filter((it) => client.pricing && client.pricing[it.id] !== undefined);
+  const items = listino.filter((it) => /lenzuol|federa|asciugam|telo|tappet|copripiumino|scendibagno/i.test(`${it.name} ${it.category}`) && !/massagg/i.test(it.name));
   const setComp = (it, key, v) => {
     const comp = { ...(kit.comp || {}) };
     const row = { name: it.name, d: 0, s: 0, g: 0, c: 0, ...(comp[it.id] || {}), [key]: Math.max(0, Number(v) || 0) };
@@ -729,6 +825,26 @@ export function ServiziExtraCard({ client, addresses = [], catalog = [] }) {
         </div>
         <Toggle on={!!sv.pulizie} onChange={(v) => P.setService(client.id, "pulizie", v)} />
       </div>
+      {sv.pulizie && (
+        <div className="bg-white border border-gray-100 rounded-xl px-3 py-2 mb-2">
+          <div className="text-xs font-bold text-gray-700 mb-1">Chi gestisce le pulizie</div>
+          {s.needsSqlV4 && !s.demo ? (
+            <p className="text-[11px] text-amber-700">Disponibile dopo aver rieseguito su Neon il file SQL aggiornato.</p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                {[["lavanderia", "La lavanderia", "Affidate: scegli tu le addette"], ["host", "L'host", "Con le sue addette e i suoi compensi"]].map(([k, t, d]) => (
+                  <button key={k} onClick={() => P.setService(client.id, "mode", k)} className={`rounded-xl border px-2 py-2 text-left ${P.modeOf(s, client.id) === k ? "border-gray-900 bg-gray-900 text-white" : "border-gray-300 text-gray-800"}`}>
+                    <div className="text-sm font-bold">{t}</div>
+                    <div className={`text-[11px] ${P.modeOf(s, client.id) === k ? "text-gray-300" : "text-gray-500"}`}>{d}</div>
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-gray-500 mt-1">{P.modeOf(s, client.id) === "host" ? "L'host aggiunge le sue addette, assegna le pulizie e fissa il compenso. Tu vedi il calendario e i resoconti." : "L'host vede calendario, ospiti e resoconti, senza scegliere le addette e senza vedere quanto le paghi."}</p>
+            </>
+          )}
+        </div>
+      )}
       {sv.pulizie && !s.needsSqlV3 && <KitSettingsCard client={client} catalog={catalog} />}
       {sv.pulizie && (
         <div className="bg-white border border-gray-100 rounded-xl px-3 py-2 mb-2">
@@ -808,7 +924,8 @@ export function PulizieAdminScreen({ clients, onCreateOrder }) {
   const [form, setForm] = useState({ name: "", email: "", phone: "" });
   const [aptOpen, setAptOpen] = useState(null);
   const [aptFilter, setAptFilter] = useState("");
-  const toAssign = s.cleanings.filter((c) => c.status === "da_assegnare" && !c.cleanerId);
+  const aptClient = (id) => s.apartments.find((a) => a.id === id)?.clientId;
+  const toAssign = s.cleanings.filter((c) => c.status === "da_assegnare" && !c.cleanerId && P.modeOf(s, aptClient(c.apartmentId)) !== "host");
   const toPay = P.bonusesOf(s).filter((b) => !b.paid);
   const activeClients = clients.filter((c) => s.services[c.id]?.pulizie);
   const cleanerName = (id) => s.cleaners.find((c) => c.id === id)?.name;
@@ -917,7 +1034,7 @@ export function PulizieAdminScreen({ clients, onCreateOrder }) {
 
       {tab === "addette" && (
         <>
-          {s.cleaners.map((cl) => {
+          {s.cleaners.filter((cl) => !cl.ownerClientId).map((cl) => {
             const st = P.cleanerStats(s, cl.id);
             const b = P.bonusesOf(s, cl.id);
             const due = b.filter((x) => !x.paid).reduce((t, x) => t + x.amount, 0);
@@ -1058,8 +1175,9 @@ function AdminCleaningDetail({ cleaning: c, clients, onBack }) {
         <div className="text-sm font-bold text-gray-900 mb-2">Addetta</div>
         <select value={c.cleanerId || ""} onChange={(e) => P.assignCleaner(c.id, e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm bg-white">
           <option value="">— Scegli addetta —</option>
-          {s.cleaners.map((cl) => <option key={cl.id} value={cl.id}>{cl.name}{busyAt(cl.id) ? " (impegnata a quest'ora)" : ""}</option>)}
+          {P.cleanersFor(s, apt.clientId).map((cl) => <option key={cl.id} value={cl.id}>{cl.name}{busyAt(cl.id) ? " (impegnata a quest'ora)" : ""}</option>)}
         </select>
+        {P.modeOf(s, apt.clientId) === "host" && <p className="text-[11px] text-blue-700 mt-2">Pulizie gestite dall'host con le sue addette.</p>}
         <p className={`text-xs mt-2 ${c.cleanerId ? "text-gray-600" : "text-rose-700 font-semibold"}`}>
           {c.cleanerId ? ASSIGNED_BY[c.assignedBy] || "Assegnata" : "Nessuna addetta libera trovata: scegli tu."}
         </p>
@@ -1209,6 +1327,7 @@ export function PulizieHostScreen({ client }) {
   const ids = myApts.map((a) => a.id);
   const mine = s.cleanings.filter((c) => ids.includes(c.apartmentId));
   const cleanerName = (id) => s.cleaners.find((c) => c.id === id)?.name;
+  const hostMode = P.modeOf(s, client.id) === "host";
 
   const detail = detailId && s.cleanings.find((c) => c.id === detailId);
   if (detail) return <CleaningDetail cleaning={detail} hostName={client.name} onBack={() => setDetailId(null)} />;
@@ -1216,11 +1335,12 @@ export function PulizieHostScreen({ client }) {
 
   return (
     <div className="px-6 pt-5 pb-8 relative">
-      <Header title="Pulizie" subtitle="Generate dai calendari dei tuoi annunci" />
+      <Header title="Pulizie" subtitle={hostMode ? "Le gestisci tu con le tue addette" : "Gestite dalla lavanderia"} />
       <SaveBanner />
       <NewsList to={`client:${client.id}`} kinds={["conferma", "prenotazione", "info", "segnalazione"]} onOpen={(ref) => { const [k, id] = String(ref).split(":"); if (k === "cleaning" && s.cleanings.some((c) => c.id === id)) setDetailId(id); }} />
       <BedsPrompt apts={myApts} />
-      <Tabs items={[{ key: "calendario", label: "Calendario" }, { key: "impostazioni", label: "Impostazioni" }]} active={tab} onChange={setTab} />
+      <Tabs items={[{ key: "calendario", label: "Calendario" }, ...(hostMode ? [{ key: "addette", label: "Addette" }] : []), { key: "impostazioni", label: "Impostazioni" }]} active={tab} onChange={setTab} />
+      {tab === "addette" && hostMode && <HostCleaners client={client} />}
 
       {tab === "calendario" && (
         <>
@@ -1286,7 +1406,9 @@ function CleaningDetail({ cleaning: c, onBack, hostName }) {
       <IssuesBox c={c} />
       <ReportBox c={c} apt={apt} forHost />
       <BedsBox c={c} apt={apt} />
+      <HostAssignBox c={c} apt={apt} />
       <NotesBox c={c} from="client" by={hostName || "Host"} />
+      <KitPanel apt={apt} byName={hostName || "Host"} />
       {(c.helpers || []).length > 0 && (
         <div className="border border-gray-200 rounded-2xl p-4 mb-3">
           <div className="text-sm font-bold text-gray-900 mb-2">Con l'aiuto di</div>
@@ -1367,6 +1489,7 @@ function PlaceCard({ apt, up }) {
   };
   return (
     <div className="border border-gray-200 rounded-2xl p-4 mb-4 space-y-2">
+      <div className="text-sm font-bold text-gray-900">Appartamento e posizione</div>
       <Input value={apt.name} placeholder="Nome appartamento" onChange={(e) => up({ name: e.target.value })} />
       <Input value={apt.address} placeholder="Indirizzo (via, civico, città)" onChange={(e) => up({ address: e.target.value })} />
       <div className="flex gap-2">
@@ -1379,6 +1502,38 @@ function PlaceCard({ apt, up }) {
         {gpsOn && <button onClick={() => setInfo({ lat: null, lng: null })} className="font-semibold text-rose-600">Togli GPS</button>}
       </div>
       {msg && <p className="text-[11px] text-gray-600">{msg}</p>}
+    </div>
+  );
+}
+
+// Chi fa le pulizie dell'appartamento: dipende da chi le gestisce (lavanderia o host)
+function WhoCleans({ apt, admin }) {
+  const s = P.usePulizie();
+  const host = P.modeOf(s, apt.clientId) === "host";
+  const list = P.cleanersFor(s, apt.clientId);
+  const up = (f) => P.updateApartment(apt.id, f);
+  if (!host && !admin) {
+    return (
+      <div className="border border-gray-200 rounded-2xl p-4 mb-4">
+        <div className="text-sm font-bold text-gray-900 mb-1">Chi fa le pulizie</div>
+        <p className="text-xs text-gray-500">Le pulizie sono affidate alla lavanderia, che sceglie e organizza le addette.</p>
+        <p className="text-[11px] text-gray-400 mt-2">Prezzo concordato: {apt.price} € a pulizia</p>
+      </div>
+    );
+  }
+  return (
+    <div className="border border-gray-200 rounded-2xl p-4 mb-4 space-y-2">
+      <div className="text-sm font-bold text-gray-900">Chi fa le pulizie</div>
+      <p className="text-xs text-gray-500">{host ? (admin ? "Gestite dall'host con le sue addette." : "L'addetta preferita riceve in automatico le nuove pulizie; puoi cambiarla su ogni pulizia.") : "Addetta preferita: riceve in automatico le nuove pulizie se è libera."}</p>
+      <select value={apt.preferredCleanerId || ""} onChange={(e) => up({ preferredCleanerId: e.target.value || null })} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white">
+        <option value="">{host ? "Nessuna (assegno io)" : "Decide la lavanderia"}</option>
+        {list.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+      </select>
+      {host && !admin && (
+        <label className="block text-xs text-gray-500">Compenso concordato con l'addetta (€ a pulizia)
+          <Input type="number" min="0" step="1" inputMode="decimal" value={apt.info?.cleanerPay ?? ""} onChange={(e) => up({ info: { ...(apt.info || {}), cleanerPay: e.target.value === "" ? null : Number(e.target.value) } })} />
+        </label>
+      )}
     </div>
   );
 }
@@ -1443,7 +1598,7 @@ function ApartmentSettings({ apt, cleaners, onBack, admin, clientName, onCreateO
       <BedsEditor apt={apt} />
       <KitPanel apt={apt} byName={admin ? "Lavanderia" : clientName || "Host"} admin={admin} onCreateOrder={onCreateOrder} />
       <div className="border border-gray-200 rounded-2xl p-4 mb-4">
-        <div className="text-sm font-bold text-gray-900 mb-1">Calendari iCal</div>
+        <div className="text-sm font-bold text-gray-900 mb-1">Calendari delle prenotazioni</div>
         <p className="text-xs text-gray-500 mb-3">Se usi un channel manager basta il suo link di esportazione iCal: contiene tutte le prenotazioni, anche quelle dirette. Altrimenti aggiungi un link per ogni portale. Ogni check-out crea una pulizia, senza doppioni.</p>
         {apt.icalLinks.some(P.isChannelManager) && (
           <div className="text-xs text-emerald-800 bg-emerald-50 rounded-xl px-3 py-2 mb-2">Channel manager collegato: le pulizie arrivano solo da lì. Gli altri link vengono ignorati.</div>
@@ -1476,29 +1631,16 @@ function ApartmentSettings({ apt, cleaners, onBack, admin, clientName, onCreateO
         <button onClick={doSync} className="text-xs font-semibold text-gray-600 mt-3 flex items-center gap-1"><RefreshCw size={12} /> Aggiorna ora</button>
         {syncMsg && <p className="text-xs text-gray-700 mt-2 whitespace-pre-line bg-gray-50 rounded-lg px-3 py-2">{syncMsg}</p>}
       </div>
-      <div className="border border-gray-200 rounded-2xl p-4 mb-4 space-y-3">
-        <div className="text-sm font-bold text-gray-900">Dopo ogni check-out</div>
+      <div className="border border-gray-200 rounded-2xl p-4 mb-4 space-y-2">
+        <div className="text-sm font-bold text-gray-900">Orari di pulizia consentiti</div>
+        <p className="text-xs text-gray-500">Ora in cui gli ospiti lasciano l'appartamento e fascia in cui l'addetta può pulire (prima del prossimo check-in).</p>
         <div className="grid grid-cols-3 gap-2 text-xs text-gray-500">
-          <label>Check-out<Input type="time" value={apt.checkoutTime} onChange={(e) => up({ checkoutTime: e.target.value })} /></label>
+          <label>Check-out ospiti<Input type="time" value={apt.checkoutTime} onChange={(e) => up({ checkoutTime: e.target.value })} /></label>
           <label>Pulizia dalle<Input type="time" value={apt.cleaningFrom} onChange={(e) => up({ cleaningFrom: e.target.value })} /></label>
           <label>alle<Input type="time" value={apt.cleaningTo} onChange={(e) => up({ cleaningTo: e.target.value })} /></label>
         </div>
-        <label className="block text-xs text-gray-500">Kit biancheria standard
-          <Input value={apt.kit} onChange={(e) => up({ kit: e.target.value })} />
-        </label>
-        <div className="flex items-center justify-between">
-          <div className="text-sm text-gray-800">Aggiungi il kit alla consegna di biancheria</div>
-          <Toggle on={apt.autoOrder} onChange={(v) => up({ autoOrder: v })} />
-        </div>
       </div>
-      <div className="border border-gray-200 rounded-2xl p-4 mb-4">
-        <div className="text-sm font-bold text-gray-900 mb-2">Addetta preferita</div>
-        <select value={apt.preferredCleanerId || ""} onChange={(e) => up({ preferredCleanerId: e.target.value || null })} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white">
-          <option value="">Decide la lavanderia</option>
-          {cleaners.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-        <p className="text-[11px] text-gray-400 mt-2">Prezzo concordato: {apt.price} € a pulizia</p>
-      </div>
+      <WhoCleans apt={apt} admin={admin} />
     </div>
   );
 }
@@ -2245,7 +2387,7 @@ export function AddettaView({ cleanerId, onLogout }) {
       <div className="px-6 pt-5 pb-8">
         <Header title="Ore e buste paga" subtitle="Ogni pulizia vale le ore a forfait dell'appartamento, più il tempo extra segnalato" />
         {news(KINDS.ore)}
-        <HoursPanel cleanerId={cleanerId} />
+        {me?.ownerClientId ? <HostPayPanel cleanerId={cleanerId} /> : <HoursPanel cleanerId={cleanerId} />}
       </div>
     );
   } else if (tab === "notifiche") {
@@ -2448,8 +2590,6 @@ function TurniCalendar({ cleanings: allCleanings, apt, onOpen, variant = "addett
                   )}
                   {done ? (
                     <div className="text-[11px] text-emerald-600 font-semibold mt-1 flex items-center gap-1"><Check size={12} /> Fatta{variant === "gestione" && ((c.report || {}).doneBy || c.cleanerId) ? ` da ${(c.report || {}).doneBy || cleanerName(c.cleanerId)}` : ""}</div>
-                  ) : variant === "addetta" ? (
-                    <div className="text-[11px] text-gray-500 mt-1 flex items-center gap-1"><Shirt size={12} /> {a.kit || "Kit da definire"}</div>
                   ) : null}
                 </div>
                 <ChevronRight size={18} className="text-gray-400 shrink-0" />

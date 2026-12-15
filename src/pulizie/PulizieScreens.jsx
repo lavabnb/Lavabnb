@@ -726,7 +726,13 @@ function KitSettingsCard({ client, catalog }) {
           <div className="text-xs font-bold text-gray-700">Kit di biancheria in casa</div>
           <div className="text-[11px] text-gray-500">{cur ? `${kit.target} kit da tenere · ${Object.keys(kit.comp || {}).length} capi nel kit` : "Non ancora impostato"}</div>
         </div>
-        <button onClick={() => { if (!cur) save(kit); setOpen(!open); }} className="text-xs font-semibold border border-gray-300 rounded-lg px-3 py-1.5">{open ? "Chiudi" : cur ? "Modifica" : "Imposta"}</button>
+        <button onClick={() => {
+          // Capi impostati in passato ma non presenti nel listino di questo cliente (es. teli massaggio): si tolgono
+          const okIds = new Set(items.map((it) => String(it.id)));
+          const comp = Object.fromEntries(Object.entries(kit.comp || {}).filter(([id]) => okIds.has(String(id))));
+          if (!cur || Object.keys(comp).length !== Object.keys(kit.comp || {}).length) save({ ...kit, comp });
+          setOpen(!open);
+        }} className="text-xs font-semibold border border-gray-300 rounded-lg px-3 py-1.5">{open ? "Chiudi" : cur ? "Modifica" : "Imposta"}</button>
       </div>
       {open && (
         <div className="mt-3 space-y-3">

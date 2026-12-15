@@ -93,6 +93,24 @@ export function checkoutKinds(text, url = "", days = 120) {
   });
   return out;
 }
+// Tutti i soggiorni del calendario (non cancellati): arrivo, partenza, notti, ospiti, se è una data bloccata
+export function stays(text, url = "") {
+  const isAirbnb = /airbnb/i.test(url);
+  const isPortal = /airbnb|booking\.com/i.test(url);
+  return parseIcs(text)
+    .filter((e) => e.start && e.end && (e.status || "").toUpperCase() !== "CANCELLED")
+    .map((e) => {
+      const nights = Math.max(0, Math.round((Date.parse(`${e.end}T12:00:00Z`) - Date.parse(`${e.start}T12:00:00Z`)) / 864e5));
+      const block = (!isPortal && isBlock(e)) || (isAirbnb && BLOCKED.test(e.summary || ""));
+      return { start: e.start, end: e.end, nights, guests: block ? null : e.guests || null, block };
+    });
+}
+// Prossimo arrivo dopo una pulizia (data di check-out): la prenotazione che inizia quel giorno o dopo
+export function nextStay(list, date) {
+  const after = list.filter((x) => x.start >= date).sort((a, b) => (a.start === b.start ? Number(a.block) - Number(b.block) : a.start < b.start ? -1 : 1));
+  const n = after[0];
+  return n ? { arrival: n.start, nights: n.nights, guests: n.guests, blocked: n.block } : { arrival: null, nights: null, guests: null, blocked: false };
+}
 export function checkoutDates(text, url = "", days = 120) {
   const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });
   const limit = new Date(Date.now() + days * 864e5).toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });

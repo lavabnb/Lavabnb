@@ -3,7 +3,7 @@ import {
   ChevronLeft, ChevronRight, Star, Sparkles, BookOpen, Camera, Clock, Check, Plus, X, Trash2,
   Pencil, RefreshCw, KeyRound, Wifi, Thermometer, Car, Utensils, Phone, Search, QrCode, Heart,
   MapPin, ExternalLink, Lock, LogOut, User, CalendarDays, Gift, Info, Send, Link, Shirt, Bell, FileText,
-  AlertTriangle, LocateFixed, Package, Minus,
+  AlertTriangle, LocateFixed, Package, Minus, MessageSquare,
 } from "lucide-react";
 import * as P from "./pulizieStore";
 import { qrSvg } from "./qr";
@@ -161,6 +161,13 @@ const nameOf = (kit, id) => (kit?.comp?.[id]?.name) || `Capo ${id}`;
 // Riga breve per i calendari: ospiti e letti da preparare
 function guestsKitsText(c, apt, kit) {
   const r = c.report || {};
+  const n = c.next || {};
+  if (n.set && c.status !== "fatta") {
+    if (!n.arrival) return "Nessun arrivo dopo (per ora)";
+    const when = n.arrival === c.date ? "arrivo stesso giorno" : `arrivo ${dayShort(n.arrival)}`;
+    if (n.blocked || !n.guests) return `${when} · data bloccata?`;
+    return `Prepara ${n.guests} ospiti · ${when} · ${n.nights} nott${n.nights === 1 ? "e" : "i"}`;
+  }
   const b = r.beds || P.bedsFor(c.guests, P.bedsOf(apt), kit ? kit.oddExtra : true);
   if (!c.guests && !r.beds) return "Ospiti non indicati";
   const letti = b ? [b.d ? `${b.d} matr.` : "", b.s ? `${b.s} sing.` : ""].filter(Boolean).join(" + ") : "";
@@ -177,7 +184,7 @@ function BedsBox({ c, apt }) {
   return (
     <div className="border border-gray-200 rounded-2xl p-4 mb-3">
       <div className="flex items-center gap-4">
-        <div className="flex-1"><div className="text-[11px] text-gray-500">Ospiti</div><div className="text-xl font-bold text-gray-900">{c.guests || "—"}</div></div>
+        {!(c.next || {}).set && <div className="flex-1"><div className="text-[11px] text-gray-500">Ospiti da preparare</div><div className="text-xl font-bold text-gray-900">{c.guests || "—"}</div></div>}
         <div className="flex-[2]">
           <div className="text-[11px] text-gray-500">{c.status === "fatta" && r.beds ? "Letti preparati" : "Letti da preparare"}</div>
           <div className="text-base font-bold text-gray-900">{b ? [b.d ? `${b.d} matrimoniale${b.d > 1 ? "i" : ""}` : "", b.s ? `${b.s} singol${b.s > 1 ? "i" : "o"}` : ""].filter(Boolean).join(" + ") || "—" : "—"}</div>
@@ -186,7 +193,7 @@ function BedsBox({ c, apt }) {
       {!beds && <p className="text-[11px] text-amber-700 mt-2">Letti dell'appartamento non ancora inseriti dall'host.</p>}
       {beds && c.guests % 2 === 1 && kit?.oddExtra && !r.beds && <p className="text-[11px] text-amber-700 mt-2">Ospiti dispari: si prepara anche un letto in più, per sicurezza.</p>}
       {b?.over && <p className="text-[11px] text-rose-700 mt-2">Più ospiti ({c.guests}) dei posti letto ({b.cap}): verifica con l'host (divano letto?).</p>}
-      {!c.guests && !r.beds && <p className="text-[11px] text-gray-500 mt-2">Il calendario non indica gli ospiti: l'addetta indica i letti preparati alla fine.</p>}
+      {!c.guests && !r.beds && <p className="text-[11px] text-gray-500 mt-2">Ospiti della prossima prenotazione non indicati: l'addetta indica i letti preparati alla fine.</p>}
       {pieces && (
         <div className="mt-3 pt-3 border-t border-gray-100 grid grid-cols-2 gap-x-3 gap-y-1">
           {Object.entries(pieces).map(([id, n]) => (
@@ -429,8 +436,8 @@ function NewsList({ to, kinds, onOpen }) {
   return (
     <div className="mb-4 space-y-2">
       {list.slice(0, 5).map((n) => (
-        <div key={n.id} className={`border rounded-xl px-3 py-2 flex items-center gap-2 ${n.kind === "kit" ? "border-blue-200 bg-blue-50" : "border-amber-300 bg-amber-50"}`}>
-          {n.kind === "kit" ? <Package size={15} className="text-blue-700 shrink-0" /> : <AlertTriangle size={15} className="text-amber-700 shrink-0" />}
+        <div key={n.id} className={`border rounded-xl px-3 py-2 flex items-center gap-2 ${["kit", "prenotazione", "info"].includes(n.kind) ? "border-blue-200 bg-blue-50" : "border-amber-300 bg-amber-50"}`}>
+          {n.kind === "kit" ? <Package size={15} className="text-blue-700 shrink-0" /> : n.kind === "prenotazione" ? <CalendarDays size={15} className="text-blue-700 shrink-0" /> : n.kind === "info" ? <MessageSquare size={15} className="text-blue-700 shrink-0" /> : <AlertTriangle size={15} className="text-amber-700 shrink-0" />}
           <div className="flex-1 min-w-0 text-sm text-gray-900 leading-snug">{n.text}</div>
           {n.ref && onOpen && <button onClick={() => { P.markNotificationRead(n.id); onOpen(n.ref); }} className="text-xs font-bold bg-gray-900 text-white rounded-full px-3 py-1 shrink-0">Vai</button>}
           <button onClick={() => P.markNotificationRead(n.id)} className="w-7 h-7 rounded-full border border-gray-300 bg-white flex items-center justify-center shrink-0" aria-label="Togli avviso"><X size={13} /></button>
@@ -543,6 +550,57 @@ function IssuesBox({ c }) {
           <div className="text-[11px] text-rose-700">{i.by} · {new Date(i.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · foto nel gruppo WhatsApp</div>
         </div>
       ))}
+    </div>
+  );
+}
+// Prossimo arrivo dopo la pulizia: per quanti ospiti preparare, quando arrivano, quante notti
+const dayShort = (d) => new Date(`${d}T12:00:00`).toLocaleDateString("it-IT", { weekday: "short", day: "2-digit", month: "2-digit" });
+function NextStayBox({ c }) {
+  const n = c.next || {};
+  if (!n.set || c.status === "annullata") return null;
+  if (!n.arrival) {
+    return <div className="border border-gray-200 rounded-2xl p-4 mb-3 text-sm text-gray-600">Prossimo arrivo: <b>nessuna prenotazione dopo questa pulizia</b> (per ora). Prepara come al solito.</div>;
+  }
+  const warn = n.blocked || !n.guests;
+  return (
+    <div className={`rounded-2xl p-4 mb-3 border ${warn ? "border-amber-300 bg-amber-50" : "border-emerald-200 bg-emerald-50"}`}>
+      <div className="text-[11px] font-semibold text-gray-600">Prossimo arrivo</div>
+      <div className="flex items-end justify-between gap-3">
+        <div className="text-base font-bold text-gray-900">{n.arrival === c.date ? "Stesso giorno" : dayShort(n.arrival)}{n.nights ? ` · ${n.nights} nott${n.nights === 1 ? "e" : "i"}` : ""}</div>
+        {!warn && <div className="text-right"><div className="text-2xl font-bold text-gray-900 leading-none">{n.guests}</div><div className="text-[11px] text-gray-600">ospiti da preparare</div></div>}
+      </div>
+      {warn && (
+        <p className="text-xs text-amber-900 mt-1 flex gap-1.5"><AlertTriangle size={14} className="shrink-0 mt-0.5" />
+          {n.blocked ? "Il calendario la segna come data bloccata: forse non arriva nessuno. Chiedi all'host o lascia un appunto." : "Ospiti non indicati: potrebbe essere una data bloccata. Chiedi all'host o lascia un appunto."}
+        </p>
+      )}
+    </div>
+  );
+}
+// Appunti e richieste di informazioni (lavanderia ↔ host); l'addetta li legge
+function NotesBox({ c, from, by, readOnly }) {
+  const [t, setT] = useState("");
+  const notes = (c.report || {}).notes || [];
+  if (readOnly && !notes.length) return null;
+  const send = (ask) => { if (!t.trim()) return; P.addNote(c.id, { text: t, by, from, ask }); setT(""); };
+  return (
+    <div className="border border-gray-200 rounded-2xl p-4 mb-3">
+      <div className="text-sm font-bold text-gray-900 mb-1 flex items-center gap-2"><MessageSquare size={15} /> Appunti</div>
+      {notes.map((x) => (
+        <div key={x.id} className={`text-sm py-1.5 border-t border-gray-100 first:border-0 ${x.ask ? "text-blue-900" : "text-gray-800"}`}>
+          {x.ask && <b>Domanda: </b>}{x.text}
+          <div className="text-[11px] text-gray-500">{x.by} · {new Date(x.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</div>
+        </div>
+      ))}
+      {!readOnly && (
+        <>
+          <TextArea rows={2} placeholder={from === "admin" ? "Es. arrivano 2 o 3 ospiti? La data è un blocco?" : "Es. il 25 è un blocco, prepara solo il matrimoniale"} value={t} onChange={(e) => setT(e.target.value)} />
+          <div className="flex gap-2 mt-2">
+            <button disabled={!t.trim()} onClick={() => send(false)} className="flex-1 border border-gray-300 disabled:text-gray-300 rounded-xl py-2 text-sm font-semibold text-gray-800">Salva appunto</button>
+            <button disabled={!t.trim()} onClick={() => send(true)} className="flex-1 bg-gray-900 disabled:bg-gray-300 text-white rounded-xl py-2 text-sm font-bold">{from === "admin" ? "Chiedi all'host" : "Chiedi alla lavanderia"}</button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -781,7 +839,7 @@ export function PulizieAdminScreen({ clients, onCreateOrder }) {
       <Header title="Pulizie" subtitle={`${activeClients.length} clienti · ${serviceApts.length} appartamenti con servizio attivo`} />
       <SaveBanner />
       <SqlV3Banner />
-      <NewsList to="admin" kinds={["conferma", "fatta", "kit"]} onOpen={openRef} />
+      <NewsList to="admin" kinds={["conferma", "prenotazione", "info", "fatta", "kit"]} onOpen={openRef} />
       {(toAssign.length > 0 || toPay.length > 0) && (
         <div className="space-y-2 mb-4">
           {toAssign.length > 0 && (
@@ -986,10 +1044,12 @@ function AdminCleaningDetail({ cleaning: c, clients, onBack }) {
       <Header title={apt.name} subtitle={`${client?.name || ""} · ${dayLabel(c.date)} · ${c.time} · da ${c.source}${c.guests ? ` · ${c.guests} ospiti` : ""}`} onBack={onBack} right={<Badge kind={c.status} />} />
       {c.note && <div className="border border-amber-200 bg-amber-50 rounded-2xl p-3 mb-3 text-sm text-amber-800"><b>Nota dell'host:</b> {c.note}</div>}
       <BlockedConfirm c={c} />
+      <NextStayBox c={c} />
       <IssuesBox c={c} />
       <AdminMarkDone c={c} />
       <ReportBox c={c} apt={apt} />
       <BedsBox c={c} apt={apt} />
+      <NotesBox c={c} from="admin" by="Lavanderia" />
       <MapLink apt={apt} />
       {c.status !== "fatta" && c.status !== "annullata" && c.status !== "da_confermare" && <CancelCleaning cleaning={c} onDone={onBack} />}
 
@@ -1151,14 +1211,14 @@ export function PulizieHostScreen({ client }) {
   const cleanerName = (id) => s.cleaners.find((c) => c.id === id)?.name;
 
   const detail = detailId && s.cleanings.find((c) => c.id === detailId);
-  if (detail) return <CleaningDetail cleaning={detail} onBack={() => setDetailId(null)} />;
+  if (detail) return <CleaningDetail cleaning={detail} hostName={client.name} onBack={() => setDetailId(null)} />;
   if (aptId) return <ApartmentSettings apt={s.apartments.find((a) => a.id === aptId)} cleaners={s.cleaners} clientName={client.name} onBack={() => setAptId(null)} />;
 
   return (
     <div className="px-6 pt-5 pb-8 relative">
       <Header title="Pulizie" subtitle="Generate dai calendari dei tuoi annunci" />
       <SaveBanner />
-      <NewsList to={`client:${client.id}`} kinds={["conferma", "segnalazione"]} onOpen={(ref) => { const [k, id] = String(ref).split(":"); if (k === "cleaning" && s.cleanings.some((c) => c.id === id)) setDetailId(id); }} />
+      <NewsList to={`client:${client.id}`} kinds={["conferma", "prenotazione", "info", "segnalazione"]} onOpen={(ref) => { const [k, id] = String(ref).split(":"); if (k === "cleaning" && s.cleanings.some((c) => c.id === id)) setDetailId(id); }} />
       <BedsPrompt apts={myApts} />
       <Tabs items={[{ key: "calendario", label: "Calendario" }, { key: "impostazioni", label: "Impostazioni" }]} active={tab} onChange={setTab} />
 
@@ -1204,7 +1264,7 @@ export function PulizieHostScreen({ client }) {
   );
 }
 
-function CleaningDetail({ cleaning: c, onBack }) {
+function CleaningDetail({ cleaning: c, onBack, hostName }) {
   const s = P.usePulizie();
   const apt = s.apartments.find((a) => a.id === c.apartmentId);
   const cleaner = s.cleaners.find((x) => x.id === c.cleanerId);
@@ -1222,9 +1282,11 @@ function CleaningDetail({ cleaning: c, onBack }) {
         </div>
       </div>
       <BlockedConfirm c={c} />
+      <NextStayBox c={c} />
       <IssuesBox c={c} />
       <ReportBox c={c} apt={apt} forHost />
       <BedsBox c={c} apt={apt} />
+      <NotesBox c={c} from="client" by={hostName || "Host"} />
       {(c.helpers || []).length > 0 && (
         <div className="border border-gray-200 rounded-2xl p-4 mb-3">
           <div className="text-sm font-bold text-gray-900 mb-2">Con l'aiuto di</div>
@@ -2065,6 +2127,8 @@ export function AddettaView({ cleanerId, onLogout }) {
           </div>
         )}
         <button onClick={() => setIssueOpen(true)} className="w-full border-2 border-rose-300 bg-rose-50 text-rose-800 rounded-2xl py-3 mb-3 text-sm font-bold flex items-center justify-center gap-2"><AlertTriangle size={16} /> Segnala danno o problema (con foto)</button>
+        <NextStayBox c={open} />
+        <NotesBox c={open} readOnly />
         <IssuesBox c={open} />
         {issueOpen && <IssueSheet cleaning={open} byName={me?.name || "Addetta"} onClose={() => setIssueOpen(false)} />}
         <BedsBox c={open} apt={a} />

@@ -4011,7 +4011,7 @@ function LavanderiaView({ data, actions }) {
   const pulizieAlerts =
     pulizieState.cleanings.filter((c) => c.status === "da_assegnare" && !c.cleanerId).length +
     bonusesOf(pulizieState).filter((b) => !b.paid).length +
-    pulizieState.notifications.filter((n) => n.to === "admin" && !n.read && ["fatta", "kit", "conferma"].includes(n.kind)).length;
+    pulizieState.notifications.filter((n) => n.to === "admin" && !n.read && ["fatta", "kit", "conferma", "prenotazione", "info"].includes(n.kind)).length;
 
   const navItems = [
     { key: "dashboard", label: "Dashboard", icon: <Home size={18} /> },
@@ -6510,7 +6510,7 @@ function ClienteDashboard({ data, client, actions }) {
   const bottomItems = [
     { key: "ordini", label: "Biancheria", icon: <Shirt size={18} /> },
     { key: "riepilogo", label: "Riepilogo", icon: <BarChart3 size={18} /> },
-    ...(extra.pulizie ? [{ key: "pulizie", label: "Pulizie", icon: <Sparkles size={18} />, badge: (pendingReview(pulizieState, client.id) ? 1 : 0) + pulizieState.notifications.filter((n) => n.to === `client:${client.id}` && !n.read && ["segnalazione", "conferma"].includes(n.kind)).length }] : []),
+    ...(extra.pulizie ? [{ key: "pulizie", label: "Pulizie", icon: <Sparkles size={18} />, badge: (pendingReview(pulizieState, client.id) ? 1 : 0) + pulizieState.notifications.filter((n) => n.to === `client:${client.id}` && !n.read && ["segnalazione", "conferma", "prenotazione", "info"].includes(n.kind)).length }] : []),
     ...(extra.guida
       ? [{ key: "guida", label: "Guida", icon: <BookOpen size={18} />, badge: pulizieState.requests.filter((r) => r.status === "nuova" && pulizieState.apartments.some((a) => a.id === r.apartmentId && a.clientId === client.id)).length }]
       : []),

@@ -98,6 +98,9 @@ create index if not exists pz_cleanings_date on pz_cleanings(date);
 alter table pz_cleanings add column if not exists guests int;
 -- (aggiornamento dic 2026) resoconto dell'addetta: kit usati, tempo extra con motivo, danni
 alter table pz_cleanings add column if not exists report jsonb not null default '{}'::jsonb;
+-- (aggiornamento dic 2026) prossimo arrivo dopo la pulizia, dal calendario: {"arrival":"2027-01-23","nights":2,"guests":3,"blocked":false}
+-- "guests" = ospiti da preparare (quelli della prossima prenotazione)
+alter table pz_cleanings add column if not exists next jsonb not null default '{}'::jsonb;
 
 -- Appartamenti in cui l'addetta collegata ha almeno una pulizia (per leggerne nome e indirizzo)
 create or replace function pz_my_cleaner_apartment_ids() returns setof text

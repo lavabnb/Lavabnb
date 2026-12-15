@@ -4,7 +4,7 @@
 // Se un appartamento ha un channel manager collegato, si usa solo quello.
 // Se una prenotazione sparisce dai calendari, la pulizia futura viene annullata e l'addetta avvisata.
 import { q, uuid } from "./_db.js";
-import { checkoutDates, checkoutGuests, checkoutKinds, isBlock, parseIcs, rawEventCount } from "./_ical.js";
+import { checkoutDates, checkoutKinds, isBlock, nextStay, parseIcs, rawEventCount, stays } from "./_ical.js";
 
 const isCM = (l) => String(l.platform || "").startsWith("Channel manager");
 const short = (d) => d.split("-").reverse().slice(0, 2).join("/");
@@ -31,11 +31,40 @@ function generatedAt(text) {
 }
 const AUTO = " · annullata dal calendario";
 
-// Numero ospiti sulla pulizia: se il database non ha ancora la colonna "guests" (SQL non rieseguito) si salta
-let guestsColumn = true;
-async function setGuests(id, g) {
-  if (!g || !guestsColumn) return;
-  await q(`update pz_cleanings set guests = $2 where id = $1 and guests is distinct from $2`, [id, g]).catch(() => { guestsColumn = false; });
+const dm = (d) => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}` : "");
+function stayText(n) {
+  if (!n.arrival) return "nessuna prenotazione dopo";
+  if (n.blocked) return `arrivo ${dm(n.arrival)}: data bloccata`;
+  return `arrivo ${dm(n.arrival)}, ${n.guests ? `${n.guests} ospiti` : "ospiti non indicati"} per ${n.nights} nott${n.nights === 1 ? "e" : "i"}`;
+}
+// Colonna "next" (prossimo arrivo) e "guests" (ospiti da preparare): se l'SQL non è aggiornato si salta
+async function updateNextStays(apt, list) {
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });
+  const rows = await q(
+    `select id, date::text as date, cleaner_id, helpers, next from pz_cleanings
+      where apartment_id = $1 and date >= $2 and status not in ('annullata', 'fatta')`,
+    [apt.id, today]
+  ).catch(() => null);
+  if (!rows) return;
+  for (const c of rows) {
+    const d = String(c.date).slice(0, 10);
+    const n = { ...nextStay(list, d), set: true };
+    const old = c.next || {};
+    const same = old.set && old.arrival === n.arrival && old.guests === n.guests && old.nights === n.nights && !!old.blocked === !!n.blocked;
+    if (same) continue;
+    await q(`update pz_cleanings set next = $2, guests = $3 where id = $1`, [c.id, JSON.stringify(n), n.guests]).catch(() => {});
+    // Primo calcolo: nessun avviso. Poi si avvisa se arriva una prenotazione prima del previsto o cambiano gli ospiti
+    if (!old.set || !n.arrival || n.blocked) continue;
+    const earlier = !old.arrival || old.blocked || n.arrival < old.arrival;
+    const changedGuests = old.arrival === n.arrival && old.guests !== n.guests;
+    if (!earlier && !changedGuests) continue;
+    const txt = `${apt.name} pulizia ${dm(d)}: ${earlier ? "nuova prenotazione prima del previsto" : "cambiano gli ospiti"} · ${stayText(n)}`;
+    const ref = `cleaning:${c.id}`;
+    await notify(`client:${apt.client_id}`, "prenotazione", txt, ref);
+    await notify("admin", "prenotazione", txt, ref);
+    const who = [c.cleaner_id, ...((c.helpers || []).map((h) => h.cleanerId))].filter(Boolean);
+    for (const id of new Set(who)) await notify(`cleaner:${id}`, "turno", txt, ref);
+  }
 }
 
 async function notify(recipient, kind, text, ref = "") {
@@ -65,7 +94,7 @@ async function syncApartment(apt, settings) {
   if (!active.length) return { created: 0, cancelled: 0, errors: [], details: [] };
   const dates = new Set();
   const sources = {};
-  const guests = {};
+  const allStays = []; // soggiorni di tutti i calendari attivi, per sapere chi arriva dopo ogni pulizia
   const blocked = {}; // data → true se in quella data finisce solo un blocco (non una prenotazione)
   const errors = [];
   const details = [];
@@ -78,7 +107,7 @@ async function syncApartment(apt, settings) {
       const src = String(l.platform || "iCal").replace("Channel manager (", "").replace(")", "");
       const found = checkoutDates(text, l.url);
       found.forEach((d) => { dates.add(d); sources[d] = sources[d] || src; });
-      Object.entries(checkoutGuests(text, l.url)).forEach(([d, g]) => { guests[d] = guests[d] || g; });
+      allStays.push(...stays(text, l.url));
       Object.entries(checkoutKinds(text, l.url)).forEach(([d, b]) => { blocked[d] = blocked[d] === false ? false : b; });
       // Per la diagnosi: le prenotazioni future presenti nel calendario (solo date, niente nomi)
       const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Rome" });
@@ -97,7 +126,6 @@ async function syncApartment(apt, settings) {
     if (exists.length) {
       // Pulizia annullata in passato (es. link vecchio o sbagliato) ma la prenotazione c'è: si riattiva
       const old = exists[0];
-      await setGuests(old.id, guests[date]);
       // Era una data bloccata da confermare e ora è una prenotazione vera: si assegna come le altre
       if (old.status === "da_confermare" && !blocked[date]) {
         const { cleanerId, assignedBy } = await pickCleaner(settings, apt, date, old.time || apt.cleaning_from || "10:00");
@@ -137,10 +165,12 @@ async function syncApartment(apt, settings) {
     );
     if (!ins.length) continue;
     created++;
-    await setGuests(ins[0].id, guests[date]);
     if (cleanerId) await notify(`cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${short(date)}`);
     else await notify("admin", "assegnare", `Pulizia da assegnare: ${apt.name}, ${short(date)}`);
   }
+  // Chi arriva dopo ogni pulizia: ospiti da preparare, data di arrivo e notti. Se cambia (prenotazione arrivata
+  // prima del previsto o ospiti diversi) si avvisano host, addette e lavanderia.
+  if (!errors.length) await updateNextStays(apt, allStays);
   // Prenotazioni sparite (cancellate): solo se tutti i calendari sono stati letti senza errori
   let cancelled = 0;
   const cancelSkipped = errors.length ? "un calendario non è stato letto bene, quindi per sicurezza non è stata annullata nessuna pulizia" : "";

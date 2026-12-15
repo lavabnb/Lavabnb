@@ -75,6 +75,8 @@ function demoState() {
     { id: "n-1", to: "cleaner:cl-1", kind: "turno", text: "Nuova pulizia assegnata: App. Mestre", date: new Date(Date.now() - 36e5 * 3).toISOString(), read: false },
     { id: "n-2", to: "cleaner:cl-1", kind: "mancia", text: "Un ospite di App. Mestre ha aperto il tuo link PayPal per lasciarti una mancia", date: new Date(Date.now() - 36e5 * 20).toISOString(), read: false },
     { id: "n-4", to: "admin", kind: "fatta", ref: "cleaning:c-4", text: "App. Mestre: straordinario di 45 min e danni segnalati", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
+    { id: "n-8", to: "client:1", kind: "prenotazione", ref: "cleaning:c-10", text: "App. Mestre pulizia domani: nuova prenotazione prima del previsto · arrivo dopodomani, 4 ospiti per 2 notti", date: new Date().toISOString(), read: false },
+    { id: "n-9", to: "admin", kind: "prenotazione", ref: "cleaning:c-10", text: "App. Mestre pulizia domani: nuova prenotazione prima del previsto · arrivo dopodomani, 4 ospiti per 2 notti", date: new Date().toISOString(), read: false },
     { id: "n-6", to: "admin", kind: "conferma", ref: "cleaning:c-11", text: "App. Mira: data bloccata, la pulizia va fatta?", date: new Date().toISOString(), read: false },
     { id: "n-7", to: "client:1", kind: "conferma", ref: "cleaning:c-11", text: "App. Mira: data bloccata, la pulizia va fatta?", date: new Date().toISOString(), read: false },
     { id: "n-5", to: "client:1", kind: "segnalazione", ref: "cleaning:c-4", text: "App. Mestre: straordinario di 45 min e danni segnalati", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
@@ -129,13 +131,13 @@ function demoState() {
     { id: "c-3", apartmentId: "apt-1", date: iso(-4), time: "10:00", source: "Airbnb", cleanerId: "cl-1", status: "fatta", durationMin: 105 },
     { id: "c-4", apartmentId: "apt-1", date: iso(-2), time: "10:00", source: "Booking", cleanerId: "cl-1", status: "fatta", guests: 3, endedAt: new Date(Date.now() - 864e5 * 2).toISOString(), report: { beds: { d: 1, s: 2 }, towels: 3, extraMin: 45, extraNote: "Cucina molto sporca, forno da sgrassare", damages: "Macchia di vino sul divano", by: "cl-1" } },
     { id: "c-5", apartmentId: "apt-2", date: iso(-1), time: "11:00", source: "Airbnb", cleanerId: "cl-2", status: "fatta", durationMin: 75 },
-    { id: "c-6", apartmentId: "apt-1", date: iso(0), time: "10:00", source: "Airbnb", guests: 3, cleanerId: "cl-1", assignedBy: "preferita", helpers: [{ cleanerId: "cl-2", reason: "Pulizia profonda" }], status: "assegnata", checklist: {} },
-    { id: "c-7", apartmentId: "apt-2", date: iso(2), time: "11:00", source: "Airbnb", guests: 2, cleanerId: "cl-2", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
-    { id: "c-8", apartmentId: "apt-1", date: iso(4), time: "10:00", source: "Booking", cleanerId: null, helpers: [], status: "da_assegnare", checklist: {} },
-    { id: "c-9", apartmentId: "apt-2", date: iso(1), time: "11:00", source: "Airbnb", cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
+    { id: "c-6", apartmentId: "apt-1", date: iso(0), time: "10:00", source: "Airbnb", guests: 3, next: { set: true, arrival: iso(0), nights: 3, guests: 3 }, cleanerId: "cl-1", assignedBy: "preferita", helpers: [{ cleanerId: "cl-2", reason: "Pulizia profonda" }], status: "assegnata", checklist: {} },
+    { id: "c-7", apartmentId: "apt-2", date: iso(2), time: "11:00", source: "Airbnb", guests: 2, next: { set: true, arrival: iso(3), nights: 2, guests: 2 }, cleanerId: "cl-2", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
+    { id: "c-8", apartmentId: "apt-1", date: iso(3), time: "10:00", source: "Booking", next: { set: true, arrival: iso(5), nights: 4, guests: null, blocked: true }, cleanerId: null, helpers: [], status: "da_assegnare", checklist: {} },
+    { id: "c-9", apartmentId: "apt-2", date: iso(1), time: "11:00", source: "Airbnb", next: { set: true, arrival: iso(1), nights: 1, guests: null }, cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
     { id: "c-11", apartmentId: "apt-2", date: iso(5), time: "11:00", source: "Smoobu · data bloccata", status: "da_confermare", cleanerId: null, helpers: [], checklist: {} },
     { id: "c-12", apartmentId: "apt-2", date: iso(-3), time: "11:00", source: "Airbnb", guests: 2, cleanerId: "cl-2", status: "assegnata", helpers: [], checklist: {} },
-    { id: "c-10", apartmentId: "apt-1", date: iso(1), time: "10:00", source: "Booking", guests: 4, cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
+    { id: "c-10", apartmentId: "apt-1", date: iso(1), time: "10:00", source: "Booking", guests: 4, next: { set: true, arrival: iso(2), nights: 2, guests: 4 }, cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
     { id: "c-11", apartmentId: "apt-1", date: iso(6), time: "10:00", source: "Airbnb", cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
     { id: "c-12", apartmentId: "apt-2", date: iso(11), time: "11:00", source: "Airbnb", cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
     { id: "c-13", apartmentId: "apt-1", date: iso(15), time: "10:00", source: "Booking", cleanerId: "cl-1", assignedBy: "preferita", helpers: [], status: "assegnata", checklist: {} },
@@ -419,6 +421,22 @@ export function issueMessage(s, c, issue) {
   const apt = s.apartments.find((a) => a.id === c.apartmentId);
   const d = new Date(`${c.date}T12:00:00`).toLocaleDateString("it-IT", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" });
   return `🔔 SEGNALAZIONE ${issue.type.toUpperCase()}\n🏠 ${apt?.name || ""}${apt?.address ? ` – ${apt.address}` : ""}\n📅 ${d}\n📝 ${issue.text}${issue.by ? `\n👤 ${issue.by}` : ""}\n(foto qui sotto)`;
+}
+
+// Appunti sulla pulizia (lavanderia e host) e richieste di informazioni all'altra parte
+export function addNote(cleaningId, { text, by, from, ask }) {
+  update((s) => {
+    const c0 = s.cleanings.find((c) => c.id === cleaningId);
+    if (!c0 || !text.trim()) return s;
+    const apt = s.apartments.find((a) => a.id === c0.apartmentId);
+    const note = { id: nextId(), text: text.trim(), by, from, ask: !!ask, at: new Date().toISOString() };
+    let n = { ...s, cleanings: s.cleanings.map((c) => (c.id === cleaningId ? { ...c, report: { ...(c.report || {}), notes: [...((c.report || {}).notes || []), note] } } : c)) };
+    if (ask) {
+      const to = from === "admin" ? `client:${apt?.clientId}` : "admin";
+      n = withNotify(n, to, "info", `${apt?.name || ""} pulizia ${dmy(c0.date)} · ${by} chiede: ${note.text}`, `cleaning:${cleaningId}`);
+    }
+    return n;
+  });
 }
 
 // Data bloccata nel calendario: la lavanderia o l'host decidono se la pulizia va fatta (sì → si assegna come le altre)

@@ -385,6 +385,30 @@ export function removeOwnCleaner(cleanerId) {
     cleanings: s.cleanings.map((c) => (c.cleanerId === cleanerId && !["fatta", "annullata"].includes(c.status) ? { ...c, cleanerId: null, assignedBy: null, status: c.status === "da_confermare" ? c.status : "da_assegnare" } : c)),
   }));
 }
+// La lavanderia elimina un'addetta: le pulizie in programma tornano da assegnare, quelle fatte tengono il suo nome.
+// Nel database si cancellano anche le sue valutazioni, ore extra e buste paga (collegate all'addetta).
+export function deleteCleaner(cleanerId) {
+  update((s) => {
+    const cl = s.cleaners.find((c) => c.id === cleanerId);
+    if (!cl) return s;
+    return {
+      ...s,
+      cleaners: s.cleaners.filter((c) => c.id !== cleanerId),
+      apartments: s.apartments.map((a) => (a.preferredCleanerId === cleanerId ? { ...a, preferredCleanerId: null } : a)),
+      cleanings: s.cleanings.map((c) => {
+        let n = c;
+        if ((c.helpers || []).some((h) => h.cleanerId === cleanerId)) n = { ...n, helpers: c.helpers.filter((h) => h.cleanerId !== cleanerId) };
+        if (c.cleanerId !== cleanerId) return n;
+        if (c.status === "fatta") return { ...n, cleanerId: null, report: { ...(c.report || {}), doneBy: (c.report || {}).doneBy || cl.name } };
+        if (c.status === "annullata") return { ...n, cleanerId: null };
+        return { ...n, cleanerId: null, assignedBy: null, status: c.status === "da_confermare" ? c.status : "da_assegnare" };
+      }),
+      reviews: s.reviews.filter((r) => r.cleanerId !== cleanerId),
+      hourAdjustments: s.hourAdjustments.filter((h) => h.cleanerId !== cleanerId),
+      payslips: (s.payslips || []).filter((p) => p.cleanerId !== cleanerId),
+    };
+  });
+}
 // Compenso concordato dall'host con la sua addetta (pulizie gestite dall'host)
 export function cleanerPayOf(apt) { const v = Number(apt?.info?.cleanerPay); return v > 0 ? v : null; }
 export function hostPayFor(s, cleanerId, month) {

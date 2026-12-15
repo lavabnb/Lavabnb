@@ -698,6 +698,30 @@ function HostPayPanel({ cleanerId }) {
     </div>
   );
 }
+// Eliminazione definitiva di un'addetta (con conferma e spiegazione di cosa si perde)
+function DeleteCleaner({ cleaner, onDone }) {
+  const s = P.usePulizie();
+  const [ask, setAsk] = useState(false);
+  const upcoming = s.cleanings.filter((c) => c.cleanerId === cleaner.id && !["fatta", "annullata"].includes(c.status)).length;
+  const reviews = s.reviews.filter((r) => r.cleanerId === cleaner.id).length;
+  if (!ask) return <button onClick={() => setAsk(true)} className="w-full text-rose-600 text-sm font-semibold py-3 mt-4 flex items-center justify-center gap-2"><Trash2 size={15} /> Elimina addetta</button>;
+  return (
+    <div className="border-2 border-rose-300 bg-rose-50 rounded-2xl p-4 mt-4">
+      <div className="text-sm font-bold text-rose-900">Eliminare {cleaner.name}?</div>
+      <ul className="text-xs text-rose-900 mt-2 space-y-1 list-disc pl-4">
+        <li>Non potrà più entrare nell'app come addetta.</li>
+        {upcoming > 0 && <li>{upcoming} pulizie in programma tornano "da assegnare".</li>}
+        <li>Le pulizie già fatte restano, con il suo nome scritto.</li>
+        <li>Si cancellano {reviews ? `${reviews} ${reviews === 1 ? "valutazione" : "valutazioni"}, ` : ""}ore extra e buste paga caricate: se ti servono, scaricale prima.</li>
+      </ul>
+      <p className="text-[11px] text-rose-800 mt-2">Non si può annullare.</p>
+      <div className="flex gap-2 mt-3">
+        <button onClick={() => setAsk(false)} className="flex-1 border border-gray-300 bg-white rounded-xl py-2.5 text-sm font-semibold">Annulla</button>
+        <button onClick={() => { P.deleteCleaner(cleaner.id); onDone(); }} className="flex-1 bg-rose-600 text-white rounded-xl py-2.5 text-sm font-bold">Elimina</button>
+      </div>
+    </div>
+  );
+}
 function SqlV3Banner() {
   const s = P.usePulizie();
   if (!s.needsSqlV3 || s.demo) return null;
@@ -951,8 +975,9 @@ export function PulizieAdminScreen({ clients, onCreateOrder }) {
   if (clOpen) {
     return (
       <div className="px-6 pt-5 pb-8">
-        <Header title={clOpen.name} subtitle={`${clOpen.email} · ${clOpen.phone}`} onBack={() => setCleanerOpen(null)} />
-        <HoursPanel cleanerId={clOpen.id} admin />
+        <Header title={clOpen.name} subtitle={`${clOpen.email}${clOpen.phone ? ` · ${clOpen.phone}` : ""}`} onBack={() => setCleanerOpen(null)} />
+        {clOpen.ownerClientId ? <p className="text-xs text-blue-700 mb-3">Addetta di {clients.find((c) => String(c.id) === String(clOpen.ownerClientId))?.name || "un cliente"} (gestita dall'host).</p> : <HoursPanel cleanerId={clOpen.id} admin />}
+        <DeleteCleaner cleaner={clOpen} onDone={() => setCleanerOpen(null)} />
       </div>
     );
   }
@@ -1068,6 +1093,18 @@ export function PulizieAdminScreen({ clients, onCreateOrder }) {
               </Card>
             );
           })}
+          {s.cleaners.some((cl) => cl.ownerClientId) && (
+            <div className="mb-3">
+              <div className="text-xs font-bold text-gray-600 mb-2 mt-2">Addette dei clienti che gestiscono da sé</div>
+              {s.cleaners.filter((cl) => cl.ownerClientId).map((cl) => (
+                <button key={cl.id} onClick={() => setCleanerOpen(cl.id)} className="w-full flex items-center gap-3 border border-gray-200 rounded-xl px-3 py-2 mb-1.5 text-left">
+                  <Avatar name={cl.name} size="w-8 h-8 text-xs" />
+                  <span className="flex-1 text-sm text-gray-900">{cl.name}<span className="block text-[11px] text-gray-500">{clients.find((c) => String(c.id) === String(cl.ownerClientId))?.name || "Cliente"}</span></span>
+                  <ChevronRight size={16} className="text-gray-400" />
+                </button>
+              ))}
+            </div>
+          )}
           {adding ? (
             <div className="border border-gray-200 rounded-2xl p-4 space-y-2">
               <div className="text-sm font-bold text-gray-900">Nuova addetta</div>

@@ -218,6 +218,9 @@ export default async function handler(req, res) {
     const errors = [];
     for (const apt of apts) {
       const r = await syncApartment(apt, settings);
+      // Esito dell'ultima lettura, per il CRM (colonna "sync": se non c'è ancora si salta)
+      const syncInfo = { at: new Date().toISOString(), ok: !r.errors.length, error: r.errors.join(" · ").slice(0, 300), created: r.created, links: (apt.ical_links || []).length };
+      await q(`update pz_apartments set sync = $2 where id = $1`, [apt.id, JSON.stringify(syncInfo)]).catch(() => {});
       created += r.created;
       cancelled += r.cancelled;
       r.errors.forEach((e) => errors.push(`${apt.name} · ${e}`));

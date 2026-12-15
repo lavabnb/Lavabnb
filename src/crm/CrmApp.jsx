@@ -1,0 +1,780 @@
+// =====================================================================
+// LavaBNB CRM — versione per computer, solo per la lavanderia.
+// Usa gli stessi dati e le stesse funzioni dell'app: ogni modifica fatta qui vale subito
+// su tutti gli account e i dispositivi collegati (host, addette, guide ospiti, app della lavanderia).
+// Ogni modifica finisce nel registro (pz_audit) con il valore di prima, per poterla annullare.
+// =====================================================================
+import React, { useEffect, useMemo, useState } from "react";
+import * as P from "../pulizie/pulizieStore";
+import InvoiceBuilder from "../fatture/InvoiceBuilder";
+import { useAudit, loadAudit, logChange, markAudit } from "./audit";
+
+const iso = (d = 0) => { const x = new Date(); x.setDate(x.getDate() + d); return x.toLocaleDateString("sv-SE"); };
+const dm = (s) => (s ? `${String(s).slice(8, 10)}/${String(s).slice(5, 7)}` : "—");
+const euro = (n) => (Number(n) || 0).toLocaleString("it-IT", { style: "currency", currency: "EUR" });
+const STATUS = { nuovo: ["Nuovo", "bg-blue-50 text-blue-700"], pronto: ["Pronto", "bg-purple-50 text-purple-700"], programmato: ["Programmato", "bg-amber-50 text-amber-800"], consegnato: ["Consegnato", "bg-emerald-50 text-emerald-700"] };
+const PST = { assegnata: ["Assegnata", "bg-blue-50 text-blue-700"], da_assegnare: ["Da assegnare", "bg-rose-50 text-rose-700"], da_confermare: ["Data bloccata", "bg-amber-50 text-amber-800"], fatta: ["Fatta", "bg-emerald-50 text-emerald-700"], annullata: ["Annullata", "bg-gray-100 text-gray-500"] };
+const SECTIONS = [["biancheria", "Biancheria (ordini)"], ["riepilogo", "Riepilogo spese"], ["pulizie", "Pulizie"], ["guida", "Guida ospiti"]];
+const Pill = ({ c, children }) => <span className={`inline-block text-[11px] font-semibold rounded-full px-2 py-0.5 whitespace-nowrap ${c || "bg-gray-100 text-gray-600"}`}>{children}</span>;
+const Btn = ({ pri, className = "", ...p }) => <button {...p} className={`rounded-lg px-3 py-1.5 text-sm font-semibold border ${pri ? "bg-gray-900 text-white border-gray-900 hover:bg-gray-700" : "bg-white border-gray-300 text-gray-800 hover:bg-gray-50"} disabled:opacity-40 ${className}`} />;
+const Sw = ({ on, onClick, label }) => <button onClick={onClick} aria-label={label} className={`relative w-9 h-5 rounded-full shrink-0 ${on ? "bg-emerald-600" : "bg-gray-300"}`}><span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${on ? "left-[18px]" : "left-0.5"}`} /></button>;
+const Th = ({ children, onClick, w }) => <th onClick={onClick} style={w ? { width: w } : undefined} className="text-left font-medium text-gray-500 text-xs px-3 py-2 bg-gray-50 border-b border-gray-200 whitespace-nowrap select-none cursor-pointer">{children}</th>;
+const Td = ({ children, className = "", ...p }) => <td {...p} className={`px-3 py-2 border-b border-gray-100 align-middle ${className}`}>{children}</td>;
+const Table = ({ children }) => <div className="bg-white border border-gray-200 rounded-xl overflow-hidden"><table className="w-full text-sm border-collapse">{children}</table></div>;
+const Card = ({ title, right, children, className = "" }) => (
+  <div className={`bg-white border border-gray-200 rounded-xl p-4 ${className}`}>
+    {title && <div className="flex items-center justify-between mb-2"><div className="font-bold text-gray-900 text-sm">{title}</div>{right}</div>}
+    {children}
+  </div>
+);
+const Field = ({ label, children }) => <label className="grid grid-cols-[130px_1fr] items-center gap-3 mb-2 text-sm"><span className="text-gray-500 text-xs">{label}</span>{children}</label>;
+const inp = "border border-gray-300 rounded-lg px-2.5 py-1.5 text-sm w-full bg-white";
+
+export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
+  const s = P.usePulizie();
+  const audit = useAudit();
+  const [view, setView] = useState("panoramica");
+  const [sel, setSel] = useState(null); // {k, id, tab}
+  const [q, setQ] = useState("");
+  const [toast, setToast] = useState("");
+  const [as, setAs] = useState(null);
+  const [invoiceFor, setInvoiceFor] = useState(null);
+  const [wide, setWide] = useState(typeof window === "undefined" || window.innerWidth >= 1024);
+  const [force, setForce] = useState(false);
+  useEffect(() => { loadAudit(); }, []);
+  useEffect(() => { const f = () => setWide(window.innerWidth >= 1024); window.addEventListener("resize", f); return () => window.removeEventListener("resize", f); }, []);
+  useEffect(() => {
+    const k = (e) => {
+      if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) { e.preventDefault(); document.getElementById("crm-q")?.focus(); }
+      if (e.key === "Escape") setSel(null);
+    };
+    document.addEventListener("keydown", k);
+    return () => document.removeEventListener("keydown", k);
+  }, []);
+  const say = (t) => { setToast(t); clearTimeout(say.t); say.t = setTimeout(() => setToast(""), 2800); };
+  const who = userEmail || "Lavanderia";
+  // Ogni modifica del CRM: si applica e si registra (con il valore di prima)
+  const record = (entry) => { logChange({ who, ...entry }); say(`${entry.label} · vale subito su tutte le app`); };
+
+  const clients = data.clients || [];
+  const orders = data.orders || [];
+  const C = (id) => clients.find((c) => String(c.id) === String(id));
+  const A = (id) => s.apartments.find((a) => a.id === id);
+  const W = (id) => s.cleaners.find((c) => c.id === id);
+  const clientOfApt = (a) => C(a?.clientId);
+  const sectionsOf = (cid) => ({ biancheria: true, riepilogo: true, pulizie: true, guida: true, ...((s.services[cid] || {}).sections || {}) });
+
+  // ---------- Annullare una modifica dal registro ----------
+  const undoOps = {
+    "client.profile": (r) => actions.completeProfile(r.entityId, r.before),
+    "client.price": (r) => (r.before.price == null ? actions.removeClientItem(r.entityId, r.before.itemId) : actions.setClientPrice(r.entityId, r.before.itemId, r.before.price)),
+    service: (r) => P.setService(r.entityId, r.before.key, r.before.value),
+    apt: (r) => P.updateApartment(r.entityId, r.before),
+    "cleaning.assign": (r) => P.assignCleaner(r.entityId, r.before.cleanerId || ""),
+    "order.paid": (r) => actions.undoPayment(Number(r.entityId)),
+    "order.schedule": (r) => (r.before.date ? actions.scheduleOrder(Number(r.entityId), r.before.date, r.before.time) : actions.unscheduleOrder(Number(r.entityId))),
+    "address.update": (r) => actions.updateAddress(r.entityId, r.before),
+  };
+  const undo = async (r) => { await undoOps[r.op](r); await markAudit(r.id, { undone: true, seen: true }); say("Modifica annullata"); };
+
+  // ---------- Azioni ----------
+  const setProfile = (c, f, v) => {
+    const before = { businessName: c.name, phone: c.account.phone, deliveryAddress: c.account.deliveryAddress, billingName: c.account.billingName, billingVat: c.account.billingVat, billingAddress: c.account.billingAddress, clientType: c.clientType };
+    const after = { ...before, [f]: v };
+    actions.completeProfile(c.id, after);
+    record({ entity: "cliente", entityId: c.id, label: `${c.name}: ${PROFILE_LABELS[f]} → ${v || "vuoto"}`, op: "client.profile", before, after });
+  };
+  const setPrice = (c, it, v) => {
+    const old = c.pricing[it.id];
+    if (v === "") actions.removeClientItem(c.id, it.id); else actions.setClientPrice(c.id, it.id, Number(v));
+    record({ entity: "cliente", entityId: c.id, label: `${c.name}: listino ${it.name} → ${v === "" ? "tolto" : euro(v)}`, op: "client.price", before: { itemId: it.id, price: old ?? null } });
+  };
+  const setSvc = (c, key, value, label) => {
+    const before = { key, value: (s.services[c.id] || {})[key] ?? null };
+    P.setService(c.id, key, value);
+    record({ entity: "cliente", entityId: c.id, label: `${c.name}: ${label}`, op: "service", before });
+  };
+  const setAptField = (a, fields, label) => {
+    const before = Object.fromEntries(Object.keys(fields).map((k) => [k, a[k]]));
+    P.updateApartment(a.id, fields);
+    record({ entity: "appartamento", entityId: a.id, label: `${a.name}: ${label}`, op: "apt", before });
+  };
+  const assign = (c, wid) => {
+    const a = A(c.apartmentId);
+    P.assignCleaner(c.id, wid);
+    record({ entity: "pulizia", entityId: c.id, label: `${a?.name} ${dm(c.date)}: assegnata a ${wid ? W(wid)?.name : "nessuno"}`, op: "cleaning.assign", before: { cleanerId: c.cleanerId } });
+  };
+  const deliver = async (ids) => {
+    for (const id of ids) await actions.markDelivered(id);
+    record({ entity: "ordine", entityId: ids.join(","), label: `${ids.length === 1 ? `Ordine #${ids[0]}` : `${ids.length} ordini`} consegnat${ids.length === 1 ? "o" : "i"}`, op: "order.delivered" });
+  };
+  const pay = async (ids) => {
+    for (const id of ids) { await actions.confirmPayment(id); logChange({ who, entity: "ordine", entityId: id, label: `Ordine #${id} pagato`, op: "order.paid" }); }
+    say(`${ids.length} pagament${ids.length === 1 ? "o" : "i"} registrat${ids.length === 1 ? "o" : "i"}`);
+  };
+  const schedule = (o, date, time) => {
+    if (!date) return;
+    actions.scheduleOrder(o.id, date, time || o.deliveryTime || "10:00");
+    record({ entity: "ordine", entityId: o.id, label: `Ordine #${o.id}: consegna ${dm(date)} ${time || ""}`, op: "order.schedule", before: { date: o.deliveryDate, time: o.deliveryTime } });
+  };
+
+  // ---------- Dati calcolati ----------
+  const today = iso(0);
+  const ordersToday = orders.filter((o) => o.deliveryDate === today && ["programmato", "consegnato"].includes(o.status));
+  const cleaningsToday = s.cleanings.filter((c) => c.date === today && c.status !== "annullata");
+  const unpaid = orders.filter((o) => o.status === "consegnato" && o.paymentStatus === "da_pagare");
+  const dueOf = (cid) => unpaid.filter((o) => String(o.clientId) === String(cid)).reduce((t, o) => t + o.total, 0);
+  const monthIn = orders.filter((o) => o.status === "consegnato" && String(o.deliveryDate || "").slice(0, 7) === today.slice(0, 7)).reduce((t, o) => t + o.total, 0);
+  const serviceApts = s.apartments.filter((a) => s.services[a.clientId]?.pulizie && !a.pulizieOff);
+
+  // Richieste e segnalazioni: avvisi per la lavanderia + richieste degli ospiti + modifiche fatte dagli host
+  const inbox = useMemo(() => {
+    const n = s.notifications.filter((x) => x.to === "admin" && !x.read && ["conferma", "prenotazione", "info", "fatta", "kit", "assegnare"].includes(x.kind))
+      .map((x) => ({ id: `n:${x.id}`, kind: x.kind, type: { conferma: "Data bloccata", prenotazione: "Prenotazione", info: "Domanda", fatta: "Segnalazione", kit: "Kit", assegnare: "Da assegnare" }[x.kind], text: x.text, at: x.date, ref: x.ref, nid: x.id }));
+    const g = s.requests.filter((r) => r.status === "nuova").map((r) => ({ id: `g:${r.id}`, kind: "ospite", type: "Richiesta ospite", text: `${A(r.apartmentId)?.name || ""}: ${r.text}`, at: r.createdAt, rid: r.id, ref: `apt:${r.apartmentId}` }));
+    const h = audit.list.filter((r) => r.role === "host" && !r.seen).map((r) => ({ id: `h:${r.id}`, kind: "host", type: "Modifica dell'host", text: `${r.who}: ${r.label}`, at: r.at, audit: r }));
+    return [...n, ...g, ...h].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  }, [s.notifications, s.requests, audit.list, s.apartments]);
+
+  // Errori e sistema: tutto quello che non funziona o manca, con il pulsante per sistemarlo
+  const problems = useMemo(() => {
+    const out = [];
+    if (s.saveError) out.push({ lv: "err", area: "Salvataggi", text: s.saveError, fix: ["Ho capito", () => P.clearSaveError()] });
+    if (s.needsSqlUpdate || s.needsSqlV3 || s.needsSqlV4) out.push({ lv: "warn", area: "Database", text: "Alcune funzioni aspettano l'aggiornamento: riesegui su Neon il file sql/pulizie-guida-fatture.sql e premi Refresh schema cache." });
+    serviceApts.forEach((a) => {
+      const sync = a.sync || {};
+      if (!a.icalLinks.length) out.push({ lv: "warn", area: "Calendari", text: `${a.name}: nessun calendario collegato, le pulizie non si creano da sole`, fix: ["Apri appartamento", () => setSel({ k: "apt", id: a.id })] });
+      else if (sync.ok === false) out.push({ lv: "err", area: "Calendari", text: `${a.name}: ${sync.error || "calendario non letto"}${sync.at ? ` (${new Date(sync.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })})` : ""}`, fix: ["Riprova ora", async () => { say("Leggo il calendario…"); const r = await P.syncIcal(a.id); say(r && r.ok ? `${a.name}: calendario letto` : `${a.name}: ancora non letto`); }] });
+      else if (sync.at && Date.now() - Date.parse(sync.at) > 3 * 3600e3) out.push({ lv: "warn", area: "Calendari", text: `${a.name}: ultimo aggiornamento ${new Date(sync.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}. L'aggiornamento automatico è fermo?`, fix: ["Riprova ora", () => P.syncIcal(a.id)] });
+      if (!P.bedsOf(a)) out.push({ lv: "warn", area: "Dati mancanti", text: `${a.name}: letti non inseriti`, fix: ["Apri appartamento", () => setSel({ k: "apt", id: a.id })] });
+      if (P.modeOf(s, a.clientId) !== "host" && P.flatMin(a) == null) out.push({ lv: "warn", area: "Dati mancanti", text: `${a.name}: ore a forfait non impostate`, fix: ["Apri appartamento", () => setSel({ k: "apt", id: a.id })] });
+      if (!P.mapsHref(a)) out.push({ lv: "warn", area: "Dati mancanti", text: `${a.name}: nessuna posizione né indirizzo`, fix: ["Apri appartamento", () => setSel({ k: "apt", id: a.id })] });
+    });
+    s.cleanings.filter((c) => c.status === "da_assegnare" && c.date <= iso(2) && c.date >= today && P.modeOf(s, A(c.apartmentId)?.clientId) !== "host")
+      .forEach((c) => out.push({ lv: "err", area: "Pulizie", text: `${A(c.apartmentId)?.name} ${dm(c.date)}: nessuna addetta assegnata`, fix: ["Apri pulizia", () => setSel({ k: "cleaning", id: c.id })] }));
+    orders.filter((o) => o.status === "nuovo" && o.preferredSlots?.[0]?.date && o.preferredSlots[0].date <= iso(2)).forEach((o) => out.push({ lv: "err", area: "Ordini", text: `Ordine #${o.id} (${C(o.clientId)?.name}): consegna richiesta per il ${dm(o.preferredSlots[0].date)} e non ancora programmata`, fix: ["Apri ordine", () => setSel({ k: "order", id: o.id })] }));
+    if (!audit.available) out.push({ lv: "warn", area: "Registro", text: "Il registro modifiche non si salva: riesegui il file SQL aggiornato." });
+    return out;
+  }, [s, orders, audit.available]);
+
+  if (!wide && !force) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center p-8 text-center bg-gray-50">
+        <img src="/logo.png" alt="LavaBNB" className="h-10 mb-4" />
+        <div className="font-bold text-gray-900 mb-1">Il CRM è pensato per il computer</div>
+        <p className="text-sm text-gray-500 mb-4 max-w-xs">Aprilo da un computer per vedere tutto in una schermata. Dal telefono usa l'app di sempre.</p>
+        <div className="flex gap-2"><Btn pri onClick={onExit}>Apri l'app</Btn><Btn onClick={() => setForce(true)}>Apri comunque</Btn></div>
+      </div>
+    );
+  }
+
+  // ---------- Ricerca universale ----------
+  const ql = q.trim().toLowerCase();
+  const results = ql ? [
+    ...clients.filter((c) => `${c.name} ${c.account?.email} ${c.account?.phone}`.toLowerCase().includes(ql)).map((c) => ["Cliente", c.name, () => setSel({ k: "client", id: c.id })]),
+    ...s.apartments.filter((a) => `${a.name} ${a.address}`.toLowerCase().includes(ql)).map((a) => ["Appartamento", `${a.name} · ${a.address}`, () => setSel({ k: "apt", id: a.id })]),
+    ...orders.filter((o) => `#${o.id} ${C(o.clientId)?.name || ""}`.toLowerCase().includes(ql)).slice(0, 6).map((o) => ["Ordine", `#${o.id} · ${C(o.clientId)?.name || ""}`, () => setSel({ k: "order", id: o.id })]),
+    ...s.cleaners.filter((w) => `${w.name} ${w.email}`.toLowerCase().includes(ql)).map((w) => ["Addetta", w.name, () => setSel({ k: "cleaner", id: w.id })]),
+  ].slice(0, 12) : [];
+
+  const NAV = [
+    ["Operativo"], ["panoramica", "Panoramica"], ["richieste", "Richieste e segnalazioni", inbox.length, "amber"], ["errori", "Errori e sistema", problems.filter((p) => p.lv === "err").length, "red"],
+    ["Gestione"], ["clienti", "Clienti", clients.length], ["ordini", "Ordini", orders.filter((o) => o.status !== "consegnato").length], ["pulizie", "Pulizie", s.cleanings.filter((c) => c.status === "da_assegnare").length, "red"], ["addette", "Addette", s.cleaners.length], ["kit", "Kit e scorte"], ["fatture", "Fatture e incassi"],
+    ["Controllo"], ["interfacce", "Interfacce (vedi come)"], ["registro", "Registro modifiche", audit.list.length],
+  ];
+  const go = (v) => { setView(v); setSel(null); };
+  const viewAs = (kind, id) => { setAs({ kind, id }); setView("interfacce"); setSel(null); };
+  const pageProps = { s, data, clients, orders, C, A, W, setSel, sel, go, viewAs, record, say, today, ordersToday, cleaningsToday, unpaid, dueOf, monthIn, serviceApts, inbox, problems, deliver, pay, assign, setSvc, sectionsOf, audit, undo, undoOps, setInvoiceFor, actions, as, setAs, renderAs };
+
+  return (
+    <div className="min-h-screen bg-[#f6f6f4] text-gray-900 grid grid-cols-[220px_1fr]">
+      <aside className="bg-white border-r border-gray-200 px-3 py-4 sticky top-0 h-screen overflow-y-auto">
+        <div className="flex items-center gap-2 px-2 mb-4"><img src="/logo.png" alt="LavaBNB" className="h-7" /><span className="text-[11px] text-gray-400 font-semibold">CRM</span></div>
+        {NAV.map((n, i) => n.length === 1 ? (
+          <div key={i} className="text-[11px] uppercase tracking-wide text-gray-400 px-2 pt-4 pb-1">{n[0]}</div>
+        ) : (
+          <button key={n[0]} onClick={() => go(n[0])} className={`w-full flex items-center justify-between text-left px-2.5 py-1.5 rounded-lg text-sm mb-0.5 ${view === n[0] ? "bg-gray-100 font-semibold text-gray-900" : "text-gray-600 hover:bg-gray-50"}`}>
+            <span>{n[1]}</span>
+            {n[2] ? <span className={`text-[11px] rounded-full px-2 ${n[3] === "red" ? "bg-rose-50 text-rose-700" : n[3] === "amber" ? "bg-amber-50 text-amber-800" : "bg-gray-100 text-gray-500"}`}>{n[2]}</span> : null}
+          </button>
+        ))}
+        <div className="border-t border-gray-100 mt-4 pt-3 px-2 text-[11px] text-gray-400">{who}<br /><button onClick={onExit} className="text-gray-600 font-semibold mt-1">Apri l'app del telefono</button></div>
+      </aside>
+      <div className="min-w-0 flex flex-col">
+        <div className="bg-white border-b border-gray-200 px-5 py-2.5 flex items-center gap-3 sticky top-0 z-20">
+          <div className="relative flex-1 max-w-xl">
+            <input id="crm-q" value={q} onChange={(e) => setQ(e.target.value)} onBlur={() => setTimeout(() => setQ(""), 200)} placeholder="Cerca cliente, ordine, appartamento, addetta…  ( / )" className="w-full border border-gray-300 rounded-lg px-3 py-1.5 text-sm" />
+            {ql && (
+              <div className="absolute top-10 left-0 right-0 bg-white border border-gray-200 rounded-xl shadow-lg max-h-80 overflow-auto z-30">
+                {results.length ? results.map((r, i) => (
+                  <button key={i} onMouseDown={() => { r[2](); setQ(""); }} className="w-full flex justify-between px-3 py-2 text-sm hover:bg-gray-50 text-left"><span>{r[1]}</span><span className="text-[11px] text-gray-400">{r[0]}</span></button>
+                )) : <div className="px-3 py-2 text-sm text-gray-500">Nessun risultato</div>}
+              </div>
+            )}
+          </div>
+          <span className="text-[11px] text-gray-400">Le modifiche valgono subito su tutte le app</span>
+        </div>
+        <div className="grid grid-cols-[1fr_auto] flex-1">
+          <main className="p-5 min-w-0">{(PAGES[view] || (() => null))(pageProps)}</main>
+          {sel && <SidePanel {...pageProps} setProfile={setProfile} setPrice={setPrice} setAptField={setAptField} schedule={schedule} />}
+        </div>
+      </div>
+      {invoiceFor && (
+        <div className="fixed inset-0 bg-black/40 z-40 flex justify-center items-start overflow-auto py-6" onClick={() => setInvoiceFor(null)}>
+          <div className="bg-white w-full max-w-md rounded-2xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
+            <InvoiceBuilder client={C(invoiceFor)} orders={orders} onBack={() => setInvoiceFor(null)} />
+          </div>
+        </div>
+      )}
+      {toast && <div className="fixed bottom-5 left-1/2 -translate-x-1/2 bg-gray-900 text-white text-sm rounded-xl px-4 py-2 z-50">{toast}</div>}
+    </div>
+  );
+}
+const PROFILE_LABELS = { businessName: "nome", phone: "telefono", deliveryAddress: "indirizzo di consegna", billingName: "intestazione fattura", billingVat: "partita IVA", billingAddress: "indirizzo di fatturazione" };
+
+// =====================================================================
+// Pagine
+// =====================================================================
+const H = ({ t, sub }) => <div className="mb-4"><h1 className="text-xl font-bold">{t}</h1>{sub && <p className="text-sm text-gray-500">{sub}</p>}</div>;
+const Chips = ({ items, value, onChange }) => (
+  <div className="flex gap-1.5 flex-wrap mb-3">{items.map(([k, l]) => <button key={k} onClick={() => onChange(k)} className={`rounded-full px-3 py-1 text-xs font-semibold border ${value === k ? "bg-gray-900 text-white border-gray-900" : "bg-white border-gray-300 text-gray-700"}`}>{l}</button>)}</div>
+);
+function useSort(initial) {
+  const [sort, setSort] = useState(initial);
+  const th = (col, label, w) => <Th w={w} onClick={() => setSort(sort.col === col ? { col, dir: -sort.dir } : { col, dir: 1 })}>{label}{sort.col === col ? (sort.dir > 0 ? " ↑" : " ↓") : ""}</Th>;
+  const apply = (rows, cols) => (cols[sort.col] ? [...rows].sort((a, b) => { const x = cols[sort.col](a), y = cols[sort.col](b); return (x > y ? 1 : x < y ? -1 : 0) * sort.dir; }) : rows);
+  return { th, apply };
+}
+
+const PAGES = {
+  panoramica: (p) => {
+    const { s, C, A, W, ordersToday, cleaningsToday, unpaid, monthIn, inbox, problems, go, deliver, clients, dueOf, serviceApts, setSel } = p;
+    const lowKits = serviceApts.map((a) => ({ a, st: P.kitStatus(s, a) })).filter((x) => x.st.ready && x.st.kits != null && x.st.kits <= 1.5);
+    return (
+      <>
+        <H t="Panoramica" sub={new Date().toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" })} />
+        <div className="grid grid-cols-5 gap-3 mb-4">
+          {[["Consegne oggi", ordersToday.length, "ordini"], ["Pulizie oggi", cleaningsToday.length, "pulizie"], ["Da incassare", euro(unpaid.reduce((t, o) => t + o.total, 0)), "fatture"], ["Incassato nel mese", euro(monthIn), "fatture"], ["Da sistemare", inbox.length + problems.filter((x) => x.lv === "err").length, "richieste"]].map(([l, v, to]) => (
+            <button key={l} onClick={() => go(to)} className="bg-white border border-gray-200 rounded-xl p-3 text-left hover:border-gray-400"><div className="text-xs text-gray-500">{l}</div><div className="text-xl font-bold">{v}</div></button>
+          ))}
+        </div>
+        <div className="grid grid-cols-3 gap-3 mb-4">
+          <Card title="Consegne di oggi" right={<button className="text-xs text-blue-700 font-semibold" onClick={() => go("ordini")}>Tutte</button>}>
+            {ordersToday.length ? ordersToday.map((o) => (
+              <div key={o.id} className="flex justify-between items-center gap-2 py-1.5 border-t border-gray-100 first:border-0 text-sm">
+                <button className="text-left" onClick={() => setSel({ k: "order", id: o.id })}><b>{o.deliveryTime || "—"}</b> {o.addressLabel || C(o.clientId)?.name}<div className="text-[11px] text-gray-400">{C(o.clientId)?.name} · {o.items.reduce((t, i) => t + i.qty, 0)} pezzi</div></button>
+                {o.status === "consegnato" ? <Pill c="bg-emerald-50 text-emerald-700">Fatta</Pill> : <Btn onClick={() => deliver([o.id])}>Consegnato</Btn>}
+              </div>
+            )) : <div className="text-sm text-gray-400">Nessuna consegna oggi</div>}
+          </Card>
+          <Card title="Pulizie di oggi" right={<button className="text-xs text-blue-700 font-semibold" onClick={() => go("pulizie")}>Tutte</button>}>
+            {cleaningsToday.length ? cleaningsToday.map((c) => (
+              <button key={c.id} onClick={() => setSel({ k: "cleaning", id: c.id })} className="w-full flex justify-between items-center gap-2 py-1.5 border-t border-gray-100 first:border-0 text-sm text-left">
+                <span><b>{A(c.apartmentId)?.name}</b>{c.guests ? ` · ${c.guests} ospiti` : ""}<div className="text-[11px] text-gray-400">{(c.next || {}).arrival ? `arrivo ${c.next.arrival === c.date ? "stesso giorno" : dm(c.next.arrival)}` : ""}</div></span>
+                {c.status === "fatta" ? <Pill c={PST.fatta[1]}>Fatta</Pill> : c.cleanerId ? <span className="text-xs">{W(c.cleanerId)?.name.split(" ")[0]}</span> : <Pill c={PST[c.status][1]}>{PST[c.status][0]}</Pill>}
+              </button>
+            )) : <div className="text-sm text-gray-400">Nessuna pulizia oggi</div>}
+          </Card>
+          <Card title="Da sistemare" right={<button className="text-xs text-blue-700 font-semibold" onClick={() => go("richieste")}>Tutto</button>}>
+            {[...inbox.slice(0, 4).map((x) => ({ t: x.type, text: x.text, to: "richieste", c: "bg-amber-50 text-amber-800" })), ...problems.filter((x) => x.lv === "err").slice(0, 3).map((x) => ({ t: x.area, text: x.text, to: "errori", c: "bg-rose-50 text-rose-700" }))].slice(0, 6).map((x, i) => (
+              <button key={i} onClick={() => go(x.to)} className="w-full text-left py-1.5 border-t border-gray-100 first:border-0"><Pill c={x.c}>{x.t}</Pill><div className="text-sm text-gray-800 mt-0.5">{x.text}</div></button>
+            ))}
+            {!inbox.length && !problems.some((x) => x.lv === "err") && <div className="text-sm text-emerald-700">Tutto a posto</div>}
+          </Card>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Card title="Clienti da incassare">
+            {clients.filter((c) => dueOf(c.id) > 0).sort((a, b) => dueOf(b.id) - dueOf(a.id)).slice(0, 8).map((c) => (
+              <div key={c.id} className="flex justify-between py-1.5 border-t border-gray-100 first:border-0 text-sm"><button onClick={() => setSel({ k: "client", id: c.id, tab: "ordini" })}>{c.name}</button><b>{euro(dueOf(c.id))}</b></div>
+            ))}
+            {!clients.some((c) => dueOf(c.id) > 0) && <div className="text-sm text-gray-400">Nessun incasso in sospeso</div>}
+          </Card>
+          <Card title="Kit in esaurimento" right={<button className="text-xs text-blue-700 font-semibold" onClick={() => go("kit")}>Tutti</button>}>
+            {lowKits.length ? lowKits.map(({ a, st }) => (
+              <button key={a.id} onClick={() => setSel({ k: "apt", id: a.id })} className="w-full flex justify-between py-1.5 border-t border-gray-100 first:border-0 text-sm text-left"><span>{a.name} <span className="text-[11px] text-gray-400">{C(a.clientId)?.name}</span></span><b className={st.kits <= 1 ? "text-rose-600" : "text-amber-700"}>{String(Math.floor(st.kits * 10) / 10).replace(".", ",")} / {st.kit.target || 4}</b></button>
+            )) : <div className="text-sm text-gray-400">Nessun kit in esaurimento</div>}
+          </Card>
+        </div>
+      </>
+    );
+  },
+
+  clienti: (p) => <ClientsPage {...p} />,
+  ordini: (p) => <OrdersPage {...p} />,
+  pulizie: (p) => <CleaningsPage {...p} />,
+
+  addette: (p) => {
+    const { s, C, setSel, viewAs, sel } = p;
+    const month = new Date().toLocaleDateString("sv-SE").slice(0, 7);
+    return (
+      <>
+        <H t="Addette" sub="Le tue addette e quelle dei clienti che gestiscono da sé le pulizie" />
+        <Table>
+          <thead><tr><Th>Nome</Th><Th>Di chi</Th><Th>Valutazione</Th><Th>Ore del mese</Th><Th>In programma</Th><Th w={110}> </Th></tr></thead>
+          <tbody>
+            {s.cleaners.map((w) => {
+              const st = P.cleanerStats(s, w.id);
+              return (
+                <tr key={w.id} onClick={() => setSel({ k: "cleaner", id: w.id })} className={`cursor-pointer hover:bg-gray-50 ${sel?.k === "cleaner" && sel.id === w.id ? "bg-blue-50/50" : ""}`}>
+                  <Td><b>{w.name}</b><div className="text-[11px] text-gray-400">{w.email}</div></Td>
+                  <Td>{w.ownerClientId ? <Pill c="bg-blue-50 text-blue-700">{C(w.ownerClientId)?.name || "Cliente"}</Pill> : "Lavanderia"}</Td>
+                  <Td>{st.count ? `${String(Math.round(st.avg * 10) / 10).replace(".", ",")} ★ (${st.count})` : "—"}</Td>
+                  <Td>{w.ownerClientId ? "—" : P.hm(P.hoursFor(s, w.id, month).totalMin)}</Td>
+                  <Td>{s.cleanings.filter((c) => c.cleanerId === w.id && !["fatta", "annullata"].includes(c.status)).length}</Td>
+                  <Td onClick={(e) => e.stopPropagation()}><button className="text-xs text-blue-700 font-semibold" onClick={() => viewAs("addetta", w.id)}>Vedi come</button></Td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </Table>
+      </>
+    );
+  },
+
+  kit: (p) => {
+    const { s, C, serviceApts, setSel, say } = p;
+    return (
+      <>
+        <H t="Kit e scorte" sub="Kit puliti in casa di ogni cliente e consegne da fare" />
+        <Table>
+          <thead><tr><Th>Appartamento</Th><Th>Cliente</Th><Th>Letti</Th><Th>Kit in casa</Th><Th>Copre</Th><Th>Consegna</Th></tr></thead>
+          <tbody>
+            {serviceApts.map((a) => {
+              const st = P.kitStatus(s, a);
+              const b = P.bedsOf(a);
+              return (
+                <tr key={a.id} onClick={() => setSel({ k: "apt", id: a.id })} className="cursor-pointer hover:bg-gray-50">
+                  <Td><b>{a.name}</b></Td><Td>{C(a.clientId)?.name}</Td>
+                  <Td>{b ? `${b.double} matr. + ${b.single} sing.` : <Pill c="bg-amber-50 text-amber-800">mancano</Pill>}</Td>
+                  <Td>{!st.ready ? <span className="text-xs text-gray-400">{st.missingKit ? "kit non impostato" : "—"}</span> : st.kits == null ? <Pill>da contare</Pill> : <b className={st.kits <= 1 ? "text-rose-600" : st.kits <= 1.5 ? "text-amber-700" : "text-emerald-700"}>{String(Math.max(0, Math.floor(st.kits * 10) / 10)).replace(".", ",")} / {st.kit.target || 4}</b>}</Td>
+                  <Td>{st.ready && st.known ? `${st.covered} di ${st.forecast.length} pulizie` : "—"}</Td>
+                  <Td onClick={(e) => e.stopPropagation()}>{st.request ? <span className="flex items-center gap-2"><Pill c="bg-blue-50 text-blue-700">{Object.values(st.request.items).reduce((t, x) => t + x, 0)} pezzi {st.request.due ? `entro ${dm(st.request.due)}` : ""}</Pill><Btn onClick={() => { P.markKitDelivered(st.request.id); say(`${a.name}: kit consegnati`); }}>Consegnato</Btn></span> : "—"}</Td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </Table>
+      </>
+    );
+  },
+
+  fatture: (p) => {
+    const { s, clients, orders, dueOf, setInvoiceFor, setSel } = p;
+    const rows = clients.map((c) => {
+      const o = orders.filter((x) => String(x.clientId) === String(c.id) && x.status === "consegnato");
+      const host = P.modeOf(s, c.id) === "host";
+      const aptIds = s.apartments.filter((a) => String(a.clientId) === String(c.id)).map((a) => a.id);
+      const cl = host ? [] : s.cleanings.filter((x) => x.status === "fatta" && aptIds.includes(x.apartmentId));
+      return { c, o, cl, due: dueOf(c.id) };
+    }).filter((r) => r.o.length || r.cl.length);
+    return (
+      <>
+        <H t="Fatture e incassi" sub="Per ogni cliente: consegnato, pulizie fatte e quanto resta da incassare. La fattura si crea con lo stesso strumento dell'app." />
+        <Table>
+          <thead><tr><Th>Cliente</Th><Th>Ordini consegnati</Th><Th>Pulizie fatte</Th><Th>Da incassare</Th><Th w={140}> </Th></tr></thead>
+          <tbody>
+            {rows.map(({ c, o, cl, due }) => (
+              <tr key={c.id} onClick={() => setSel({ k: "client", id: c.id, tab: "ordini" })} className="cursor-pointer hover:bg-gray-50">
+                <Td><b>{c.name}</b></Td><Td>{o.length}</Td><Td>{cl.length}</Td><Td>{due ? <b>{euro(due)}</b> : "—"}</Td>
+                <Td onClick={(e) => e.stopPropagation()}><Btn pri onClick={() => setInvoiceFor(c.id)}>Crea fattura</Btn></Td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      </>
+    );
+  },
+
+  richieste: (p) => {
+    const { inbox, setSel, undo, undoOps, say } = p;
+    const open = (ref) => { const [k, id] = String(ref || "").split(":"); if (k === "cleaning") setSel({ k: "cleaning", id }); if (k === "apt") setSel({ k: "apt", id }); };
+    const color = { "Data bloccata": "bg-amber-50 text-amber-800", Segnalazione: "bg-rose-50 text-rose-700", Domanda: "bg-blue-50 text-blue-700", Prenotazione: "bg-blue-50 text-blue-700", Kit: "bg-blue-50 text-blue-700", "Richiesta ospite": "bg-purple-50 text-purple-700", "Modifica dell'host": "bg-gray-100 text-gray-700", "Da assegnare": "bg-rose-50 text-rose-700" };
+    return (
+      <>
+        <H t="Richieste e segnalazioni" sub="Quello che chiedono o cambiano host, addette e ospiti, e gli avvisi delle pulizie: tutto qui" />
+        {!inbox.length && <Card><div className="text-sm text-emerald-700">Niente in sospeso.</div></Card>}
+        {inbox.map((x) => {
+          const cid = x.kind === "conferma" && String(x.ref).startsWith("cleaning:") ? x.ref.split(":")[1] : null;
+          return (
+            <div key={x.id} className="bg-white border border-gray-200 rounded-xl px-4 py-3 mb-2 flex items-center gap-3">
+              <span className="w-36 shrink-0"><Pill c={color[x.type]}>{x.type}</Pill></span>
+              <div className="flex-1 min-w-0"><div className="text-sm text-gray-900">{x.text}</div><div className="text-[11px] text-gray-400">{x.at ? new Date(x.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}</div></div>
+              {x.ref && <button className="text-xs text-blue-700 font-semibold" onClick={() => open(x.ref)}>Apri</button>}
+              {cid && <><Btn pri onClick={() => { P.confirmBlocked(cid, true); say("Pulizia confermata e assegnata"); }}>Sì, va fatta</Btn><Btn onClick={() => { P.confirmBlocked(cid, false); say("Pulizia non necessaria"); }}>Non serve</Btn></>}
+              {x.kind === "ospite" && <Btn onClick={() => { P.setRequestStatus(x.rid, "letta"); say("Segnata come letta"); }}>Letta</Btn>}
+              {x.kind === "host" && <>{undoOps[x.audit.op] && !x.audit.undone && <Btn onClick={() => undo(x.audit)}>Annulla modifica</Btn>}<Btn pri onClick={() => markAudit(x.audit.id, { seen: true })}>Ok</Btn></>}
+              {x.nid && !cid && <Btn onClick={() => P.markNotificationRead(x.nid)}>Fatto</Btn>}
+            </div>
+          );
+        })}
+      </>
+    );
+  },
+
+  errori: (p) => {
+    const { problems } = p;
+    const lv = { err: ["Errore", "bg-rose-50 text-rose-700"], warn: ["Attenzione", "bg-amber-50 text-amber-800"] };
+    return (
+      <>
+        <H t="Errori e sistema" sub="Cosa non funziona o manca nelle app, con il pulsante per sistemarlo" />
+        {!problems.length ? <Card><div className="text-sm text-emerald-700">Nessun problema trovato.</div></Card> : (
+          <Table>
+            <thead><tr><Th w={110}>Stato</Th><Th w={150}>Area</Th><Th>Cosa succede</Th><Th w={170}> </Th></tr></thead>
+            <tbody>{problems.map((x, i) => <tr key={i}><Td><Pill c={lv[x.lv][1]}>{lv[x.lv][0]}</Pill></Td><Td>{x.area}</Td><Td>{x.text}</Td><Td>{x.fix && <Btn onClick={x.fix[1]}>{x.fix[0]}</Btn>}</Td></tr>)}</tbody>
+          </Table>
+        )}
+      </>
+    );
+  },
+
+  interfacce: (p) => <InterfacesPage {...p} />,
+
+  registro: (p) => {
+    const { audit, undo, undoOps } = p;
+    return (
+      <>
+        <H t="Registro modifiche" sub="Ogni modifica fatta dal CRM o dagli host ai loro dati, con chi l'ha fatta: le principali si possono annullare" />
+        {!audit.list.length ? <Card><div className="text-sm text-gray-500">Ancora nessuna modifica registrata.</div></Card> : (
+          <Table>
+            <thead><tr><Th w={120}>Quando</Th><Th w={200}>Chi</Th><Th>Modifica</Th><Th w={130}> </Th></tr></thead>
+            <tbody>{audit.list.map((r) => (
+              <tr key={r.id}><Td className="text-xs text-gray-500">{new Date(r.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</Td><Td className="text-xs">{r.who}{r.role === "host" ? <Pill c="bg-blue-50 text-blue-700">host</Pill> : null}</Td><Td>{r.label}</Td>
+                <Td>{r.undone ? <span className="text-xs text-gray-400">annullata</span> : undoOps[r.op] ? <Btn onClick={() => undo(r)}>Annulla</Btn> : null}</Td></tr>
+            ))}</tbody>
+          </Table>
+        )}
+      </>
+    );
+  },
+};
+
+function ClientsPage({ s, clients, dueOf, setSel, sel, data, orders }) {
+  const [f, setF] = useState("");
+  const [svc, setSvc] = useState("tutti");
+  const { th, apply } = useSort({ col: "name", dir: 1 });
+  const last = (c) => orders.filter((o) => String(o.clientId) === String(c.id)).map((o) => o.createdDate || "").sort().pop() || "";
+  let rows = clients.filter((c) => (!f || `${c.name} ${c.account?.email} ${c.account?.phone}`.toLowerCase().includes(f.toLowerCase())));
+  if (svc !== "tutti") rows = rows.filter((c) => (svc === "biancheria" ? Object.keys(c.pricing).length > 0 : s.services[c.id]?.[svc]));
+  rows = apply(rows, { name: (c) => c.name.toLowerCase(), due: (c) => dueOf(c.id), last });
+  return (
+    <>
+      <H t="Clienti" sub="Clicca un cliente per vedere e modificare tutto: dati, listino, strutture, servizi e cosa vede nella sua app" />
+      <div className="flex gap-3 items-center mb-3">
+        <input value={f} onChange={(e) => setF(e.target.value)} placeholder={`Filtra tra ${clients.length} clienti`} className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm w-64" />
+        <Chips value={svc} onChange={setSvc} items={[["tutti", "Tutti"], ["biancheria", "Biancheria"], ["pulizie", "Pulizie"], ["guida", "Guida"]]} />
+      </div>
+      <Table>
+        <thead><tr>{th("name", "Cliente")}<Th>Servizi</Th><Th>Pulizie gestite da</Th><Th>Telefono</Th>{th("last", "Ultimo ordine")}{th("due", "Da saldare")}<Th>Strutture</Th></tr></thead>
+        <tbody>
+          {rows.map((c) => {
+            const sv = s.services[c.id] || {};
+            return (
+              <tr key={c.id} onClick={() => setSel({ k: "client", id: c.id })} className={`cursor-pointer hover:bg-gray-50 ${sel?.k === "client" && String(sel.id) === String(c.id) ? "bg-blue-50/50" : ""}`}>
+                <Td><b>{c.name}</b><div className="text-[11px] text-gray-400">{c.account?.email}</div></Td>
+                <Td><span className="flex gap-1 flex-wrap">{Object.keys(c.pricing).length > 0 && <Pill>biancheria</Pill>}{sv.pulizie && <Pill>pulizie</Pill>}{sv.guida && <Pill>guida</Pill>}</span></Td>
+                <Td>{sv.pulizie ? (P.modeOf(s, c.id) === "host" ? <Pill c="bg-blue-50 text-blue-700">Host</Pill> : "Lavanderia") : "—"}</Td>
+                <Td className="text-xs">{c.account?.phone || "—"}</Td>
+                <Td className="text-xs">{dm(last(c))}</Td>
+                <Td>{dueOf(c.id) ? <b>{euro(dueOf(c.id))}</b> : "—"}</Td>
+                <Td>{(data.addresses || []).filter((a) => String(a.clientId) === String(c.id)).length}</Td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </Table>
+    </>
+  );
+}
+
+function OrdersPage({ orders, C, setSel, sel, deliver, pay }) {
+  const [st, setSt] = useState("aperti");
+  const [checked, setChecked] = useState(new Set());
+  const { th, apply } = useSort({ col: "date", dir: 1 });
+  let rows = orders.filter((o) => st === "tutti" || (st === "aperti" ? o.status !== "consegnato" : st === "da_pagare" ? o.status === "consegnato" && o.paymentStatus === "da_pagare" : o.status === st));
+  rows = apply(rows, { id: (o) => o.id, client: (o) => C(o.clientId)?.name || "", date: (o) => o.deliveryDate || o.preferredSlots?.[0]?.date || "9999", total: (o) => o.total });
+  const tog = (id, v) => { const n = new Set(checked); v ? n.add(id) : n.delete(id); setChecked(n); };
+  return (
+    <>
+      <H t="Ordini" sub="Seleziona più righe per segnare consegne o pagamenti insieme" />
+      <Chips value={st} onChange={(k) => { setSt(k); setChecked(new Set()); }} items={[["aperti", "Aperti"], ["nuovo", "Nuovi"], ["pronto", "Pronti"], ["programmato", "Programmati"], ["consegnato", "Consegnati"], ["da_pagare", "Da pagare"], ["tutti", "Tutti"]]} />
+      {checked.size > 0 && (
+        <div className="bg-gray-900 text-white rounded-xl px-4 py-2 mb-3 flex items-center gap-3 text-sm">
+          {checked.size} selezionati
+          <Btn onClick={() => { deliver([...checked].filter((id) => orders.find((o) => o.id === id)?.status !== "consegnato")); setChecked(new Set()); }}>Segna consegnati</Btn>
+          <Btn onClick={() => { pay([...checked].filter((id) => orders.find((o) => o.id === id)?.paymentStatus === "da_pagare")); setChecked(new Set()); }}>Segna pagati</Btn>
+          <Btn onClick={() => setChecked(new Set())}>Annulla</Btn>
+        </div>
+      )}
+      <Table>
+        <thead><tr><Th w={34}><input type="checkbox" checked={rows.length > 0 && rows.every((o) => checked.has(o.id))} onChange={(e) => setChecked(e.target.checked ? new Set(rows.map((o) => o.id)) : new Set())} aria-label="Seleziona tutti" /></Th>{th("id", "N.")}{th("client", "Cliente")}<Th>Struttura</Th><Th>Stato</Th>{th("date", "Consegna")}<Th>Pezzi</Th>{th("total", "Importo")}<Th>Pagamento</Th></tr></thead>
+        <tbody>
+          {rows.map((o) => (
+            <tr key={o.id} onClick={() => setSel({ k: "order", id: o.id })} className={`cursor-pointer hover:bg-gray-50 ${sel?.k === "order" && sel.id === o.id ? "bg-blue-50/50" : ""}`}>
+              <Td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={checked.has(o.id)} onChange={(e) => tog(o.id, e.target.checked)} aria-label={`Seleziona ordine ${o.id}`} /></Td>
+              <Td>#{o.id}</Td><Td>{C(o.clientId)?.name}</Td><Td className="text-xs">{o.addressLabel || "—"}</Td>
+              <Td><Pill c={STATUS[o.status]?.[1]}>{STATUS[o.status]?.[0] || o.status}</Pill></Td>
+              <Td className="text-xs">{o.deliveryDate ? `${dm(o.deliveryDate)} ${o.deliveryTime || ""}` : o.preferredSlots?.[0]?.date ? <span className="text-gray-400">richiesta {dm(o.preferredSlots[0].date)}</span> : "—"}</Td>
+              <Td>{o.items.reduce((t, i) => t + i.qty, 0)}</Td><Td>{euro(o.total)}</Td>
+              <Td>{o.status === "consegnato" ? (o.paymentStatus === "da_pagare" ? <Pill c="bg-amber-50 text-amber-800">Da pagare</Pill> : <Pill c="bg-emerald-50 text-emerald-700">Pagato</Pill>) : "—"}</Td>
+            </tr>
+          ))}
+        </tbody>
+      </Table>
+    </>
+  );
+}
+
+function CleaningsPage({ s, A, C, W, setSel, sel, assign }) {
+  const [st, setSt] = useState("prossime");
+  const [apt, setApt] = useState("");
+  let rows = s.cleanings.filter((c) => st === "tutte" || (st === "prossime" ? !["fatta", "annullata"].includes(c.status) && c.date >= iso(-1) : c.status === st));
+  if (apt) rows = rows.filter((c) => c.apartmentId === apt);
+  rows = [...rows].sort((a, b) => (st === "fatta" ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)));
+  return (
+    <>
+      <H t="Pulizie" sub="Assegna direttamente dalla tabella. Le pulizie dei clienti che le gestiscono da sé le vedi, ma le assegna l'host." />
+      <div className="flex gap-3 items-center mb-1 flex-wrap">
+        <Chips value={st} onChange={setSt} items={[["prossime", "Prossime"], ["da_assegnare", "Da assegnare"], ["da_confermare", "Date bloccate"], ["fatta", "Fatte"], ["tutte", "Tutte"]]} />
+        <select value={apt} onChange={(e) => setApt(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-1 text-sm mb-3"><option value="">Tutti gli appartamenti</option>{s.apartments.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
+      </div>
+      <Table>
+        <thead><tr><Th w={70}>Data</Th><Th>Appartamento</Th><Th>Cliente</Th><Th>Prossimo arrivo</Th><Th>Stato</Th><Th w={190}>Addetta</Th></tr></thead>
+        <tbody>
+          {rows.map((c) => {
+            const a = A(c.apartmentId);
+            const host = P.modeOf(s, a?.clientId) === "host";
+            const n = c.next || {};
+            const r = c.report || {};
+            return (
+              <tr key={c.id} onClick={() => setSel({ k: "cleaning", id: c.id })} className={`cursor-pointer hover:bg-gray-50 ${sel?.k === "cleaning" && sel.id === c.id ? "bg-blue-50/50" : ""}`}>
+                <Td>{dm(c.date)}</Td><Td><b>{a?.name}</b></Td>
+                <Td>{C(a?.clientId)?.name}{host && <> <Pill c="bg-blue-50 text-blue-700">host</Pill></>}</Td>
+                <Td className="text-xs">{n.set ? (n.arrival ? `${n.arrival === c.date ? "stesso giorno" : dm(n.arrival)} · ${n.blocked || !n.guests ? "data bloccata?" : `${n.guests} ospiti · ${n.nights} notti`}` : "nessuno") : c.guests ? `${c.guests} ospiti` : "—"}</Td>
+                <Td><span className="flex gap-1 flex-wrap"><Pill c={PST[c.status]?.[1]}>{PST[c.status]?.[0]}</Pill>{r.extraMin ? <Pill c="bg-amber-50 text-amber-800">extra</Pill> : null}{r.damages || (r.issues || []).length ? <Pill c="bg-rose-50 text-rose-700">segnalazioni</Pill> : null}</span></Td>
+                <Td onClick={(e) => e.stopPropagation()}>
+                  {["fatta", "annullata", "da_confermare"].includes(c.status) ? (c.cleanerId ? W(c.cleanerId)?.name : r.doneBy || "—") : (
+                    <select value={c.cleanerId || ""} disabled={host} title={host ? "Le assegna l'host" : undefined} onChange={(e) => assign(c, e.target.value)} className="border border-gray-300 rounded-lg px-2 py-1 text-sm w-full bg-white disabled:bg-gray-50">
+                      <option value="">— scegli —</option>
+                      {P.cleanersFor(s, a?.clientId).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                    </select>
+                  )}
+                </Td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </Table>
+    </>
+  );
+}
+
+// "Vedi come": le schermate vere dell'app, come le vede quella persona, più i comandi per cambiare cosa vede
+function InterfacesPage({ s, clients, C, as, setAs, renderAs, sectionsOf, setSvc }) {
+  const opts = [
+    ...clients.filter((c) => Object.keys(c.pricing).length || s.services[c.id]).map((c) => [`host:${c.id}`, `Host · ${c.name}`]),
+    ...s.cleaners.map((w) => [`addetta:${w.id}`, `Addetta · ${w.name}`]),
+    ...s.apartments.filter((a) => s.services[a.clientId]?.guida && !a.guidaOff).map((a) => [`ospite:${a.id}`, `Ospite · guida ${a.name}`]),
+    ["lavanderia:0", "Lavanderia · app del telefono"],
+  ];
+  const cur = as ? `${as.kind}:${as.id}` : opts[0]?.[0];
+  const [kind, id] = String(cur || "").split(":");
+  const c = kind === "host" ? C(id) : null;
+  const sec = c ? sectionsOf(c.id) : null;
+  return (
+    <>
+      <H t="Interfacce (vedi come)" sub="Le schermate vere dell'app, come le vede ognuno. Le modifiche fatte qui dentro sono reali e valgono subito." />
+      <div className="grid grid-cols-[400px_1fr] gap-6 items-start">
+        <div>
+          <select value={cur} onChange={(e) => { const [k, i] = e.target.value.split(":"); setAs({ kind: k, id: i }); }} className="border border-gray-300 rounded-lg px-2 py-1.5 text-sm w-full mb-3 bg-white">
+            {opts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          <div className="border-[10px] border-gray-900 rounded-[2.2rem] bg-white overflow-hidden h-[760px] flex flex-col" style={{ transform: "translateZ(0)" }}>
+            <div className="bg-amber-50 text-amber-900 text-[11px] text-center py-1 shrink-0">Stai vedendo l'app come questa persona</div>
+            <div className="flex-1 overflow-hidden flex flex-col" key={cur}>{renderAs(kind, id)}</div>
+          </div>
+        </div>
+        <div className="space-y-3">
+          {c && (
+            <Card title={`Cosa vede ${c.name}`}>
+              <div className="text-[11px] font-bold text-gray-400 uppercase mb-1">Sezioni visibili nella sua app</div>
+              {SECTIONS.map(([k, l]) => {
+                const active = k === "pulizie" ? s.services[c.id]?.pulizie : k === "guida" ? s.services[c.id]?.guida : true;
+                return (
+                  <div key={k} className="flex items-center justify-between py-2 border-t border-gray-100 first:border-0 text-sm">
+                    <span>{l}{!active && <span className="text-[11px] text-gray-400"> · servizio non attivo</span>}</span>
+                    <Sw on={sec[k] !== false} label={l} onClick={() => setSvc(c, "sections", { ...sec, [k]: sec[k] === false }, `sezione ${l} ${sec[k] === false ? "visibile" : "nascosta"} nella sua app`)} />
+                  </div>
+                );
+              })}
+              <div className="text-[11px] font-bold text-gray-400 uppercase mt-4 mb-1">Servizi attivi</div>
+              <div className="flex items-center justify-between py-2 border-t border-gray-100 text-sm">
+                <span>Servizio pulizie</span><Sw on={!!s.services[c.id]?.pulizie} label="Servizio pulizie" onClick={() => setSvc(c, "pulizie", !s.services[c.id]?.pulizie, `servizio pulizie ${s.services[c.id]?.pulizie ? "disattivato" : "attivato"}`)} />
+              </div>
+              <div className="flex items-center justify-between py-2 border-t border-gray-100 text-sm">
+                <span>Servizio guida ospiti</span><Sw on={!!s.services[c.id]?.guida} label="Guida ospiti" onClick={() => setSvc(c, "guida", !s.services[c.id]?.guida, `guida ospiti ${s.services[c.id]?.guida ? "disattivata" : "attivata"}`)} />
+              </div>
+              {s.services[c.id]?.pulizie && (
+                <div className="flex items-center justify-between py-2 border-t border-gray-100 text-sm">
+                  <span>Pulizie gestite da</span>
+                  <select value={P.modeOf(s, c.id)} onChange={(e) => setSvc(c, "mode", e.target.value, `pulizie gestite da ${e.target.value === "host" ? "host" : "lavanderia"}`)} className="border border-gray-300 rounded-lg px-2 py-1 text-sm bg-white"><option value="lavanderia">Lavanderia</option><option value="host">Host (sue addette)</option></select>
+                </div>
+              )}
+            </Card>
+          )}
+          <Card title="Come funziona">
+            <p className="text-sm text-gray-600">A sinistra c'è l'app vera, con i dati veri: puoi navigare e controllare cosa vede la persona. Se premi un pulsante lì dentro, la modifica è reale, come se la facesse lei.</p>
+          </Card>
+        </div>
+      </div>
+    </>
+  );
+}
+
+// =====================================================================
+// Pannello laterale di dettaglio (modificabile)
+// =====================================================================
+function SidePanel(p) {
+  const { sel, setSel, s, C, A, W, data, orders, viewAs, setProfile, setPrice, setSvc, sectionsOf, setAptField, schedule, deliver, pay, assign, say } = p;
+  const [tab, setTab] = useState(sel.tab || "profilo");
+  useEffect(() => setTab(sel.tab || "profilo"), [sel.k, sel.id, sel.tab]);
+  const close = <button onClick={() => setSel(null)} className="float-right text-sm text-gray-500" aria-label="Chiudi">Chiudi ✕</button>;
+  const wrap = (children) => <aside className="w-[420px] bg-white border-l border-gray-200 p-5 sticky top-[53px] overflow-y-auto" style={{ height: "calc(100vh - 53px)" }}>{close}{children}</aside>;
+
+  if (sel.k === "client") {
+    const c = C(sel.id);
+    if (!c) return null;
+    const sv = s.services[c.id] || {};
+    const addrs = (data.addresses || []).filter((a) => String(a.clientId) === String(c.id));
+    const sec = sectionsOf(c.id);
+    const T = [["profilo", "Profilo"], ["servizi", "Servizi"], ["strutture", "Strutture"], ["listino", "Listino"], ["ordini", "Ordini"]];
+    const prof = [["businessName", "Nome attività", c.name], ["phone", "Telefono", c.account.phone], ["deliveryAddress", "Indirizzo consegna", c.account.deliveryAddress], ["billingName", "Intestazione fattura", c.account.billingName], ["billingVat", "Partita IVA", c.account.billingVat], ["billingAddress", "Indirizzo fatturazione", c.account.billingAddress]];
+    return wrap(
+      <>
+        <h2 className="text-lg font-bold">{c.name}</h2>
+        <div className="text-xs text-gray-500">{c.account.email}</div>
+        <div className="flex gap-1 border-b border-gray-200 my-3">{T.map(([k, l]) => <button key={k} onClick={() => setTab(k)} className={`px-2.5 py-1.5 text-sm border-b-2 -mb-px ${tab === k ? "border-gray-900 font-semibold" : "border-transparent text-gray-500"}`}>{l}</button>)}</div>
+        {tab === "profilo" && <>{prof.map(([f, l, v]) => <Field key={f} label={l}><input defaultValue={v || ""} onBlur={(e) => e.target.value !== (v || "") && setProfile(c, f, e.target.value)} className={inp} /></Field>)}<Btn onClick={() => viewAs("host", c.id)} className="mt-2">Vedi l'app come {c.name}</Btn></>}
+        {tab === "servizi" && (
+          <>
+            {[["pulizie", "Servizio pulizie"], ["guida", "Guida ospiti"]].map(([k, l]) => <div key={k} className="flex justify-between items-center py-2 border-t border-gray-100 first:border-0 text-sm"><span>{l}</span><Sw on={!!sv[k]} label={l} onClick={() => setSvc(c, k, !sv[k], `${l.toLowerCase()} ${sv[k] ? "disattivato" : "attivato"}`)} /></div>)}
+            {sv.pulizie && <div className="flex justify-between items-center py-2 border-t border-gray-100 text-sm"><span>Pulizie gestite da</span><select value={P.modeOf(s, c.id)} onChange={(e) => setSvc(c, "mode", e.target.value, `pulizie gestite da ${e.target.value === "host" ? "host" : "lavanderia"}`)} className="border border-gray-300 rounded-lg px-2 py-1 text-sm bg-white"><option value="lavanderia">Lavanderia</option><option value="host">Host</option></select></div>}
+            <div className="text-xs font-bold text-gray-500 mt-4 mb-1">Sezioni visibili nella sua app</div>
+            {SECTIONS.map(([k, l]) => <div key={k} className="flex justify-between items-center py-2 border-t border-gray-100 text-sm"><span>{l}</span><Sw on={sec[k] !== false} label={l} onClick={() => setSvc(c, "sections", { ...sec, [k]: sec[k] === false }, `sezione ${l} ${sec[k] === false ? "visibile" : "nascosta"} nella sua app`)} /></div>)}
+          </>
+        )}
+        {tab === "strutture" && (
+          <>
+            {addrs.map((ad) => {
+              const apt = s.apartments.find((a) => String(a.addressId) === String(ad.id) && String(a.clientId) === String(c.id));
+              return (
+                <div key={ad.id} className="border border-gray-200 rounded-xl p-3 mb-2 text-sm">
+                  <b>{ad.label || "Struttura"}</b><div className="text-xs text-gray-500">{ad.address}</div>
+                  {apt && <button className="text-xs text-blue-700 font-semibold mt-1" onClick={() => setSel({ k: "apt", id: apt.id })}>Impostazioni pulizie e guida</button>}
+                </div>
+              );
+            })}
+            {s.apartments.filter((a) => String(a.clientId) === String(c.id) && !a.addressId).map((a) => <button key={a.id} onClick={() => setSel({ k: "apt", id: a.id })} className="w-full text-left border border-gray-200 rounded-xl p-3 mb-2 text-sm"><b>{a.name}</b><div className="text-xs text-gray-500">{a.address || "senza indirizzo"} · solo pulizie/guida</div></button>)}
+            {!addrs.length && <div className="text-sm text-gray-400">Nessuna struttura</div>}
+          </>
+        )}
+        {tab === "listino" && (
+          <>
+            <p className="text-xs text-gray-500 mb-2">Prezzo per pezzo. Lascia vuoto per togliere il capo dal suo listino.</p>
+            {(data.catalog || []).filter((it) => !it.clientId || String(it.clientId) === String(c.id)).map((it) => (
+              <Field key={it.id} label={it.name}><input type="number" step="0.01" min="0" defaultValue={c.pricing[it.id] ?? ""} placeholder="non nel listino" onBlur={(e) => { const v = e.target.value; const old = c.pricing[it.id]; if ((v === "" && old == null) || Number(v) === old) return; setPrice(c, it, v); }} className={inp} /></Field>
+            ))}
+          </>
+        )}
+        {tab === "ordini" && orders.filter((o) => String(o.clientId) === String(c.id)).sort((a, b) => b.id - a.id).slice(0, 30).map((o) => (
+          <button key={o.id} onClick={() => setSel({ k: "order", id: o.id })} className="w-full flex justify-between py-2 border-t border-gray-100 text-sm text-left"><span>#{o.id} · {dm(o.deliveryDate || o.createdDate)} <Pill c={STATUS[o.status]?.[1]}>{STATUS[o.status]?.[0]}</Pill></span><span>{euro(o.total)}{o.status === "consegnato" && o.paymentStatus === "da_pagare" ? " · da pagare" : ""}</span></button>
+        ))}
+      </>
+    );
+  }
+
+  if (sel.k === "order") {
+    const o = orders.find((x) => x.id === sel.id);
+    if (!o) return null;
+    return wrap(
+      <>
+        <h2 className="text-lg font-bold">Ordine #{o.id}</h2>
+        <div className="text-xs text-gray-500 mb-3">{C(o.clientId)?.name}{o.addressLabel ? ` · ${o.addressLabel}` : ""}</div>
+        <Field label="Stato"><Pill c={STATUS[o.status]?.[1]}>{STATUS[o.status]?.[0]}</Pill></Field>
+        <Field label="Consegna"><span className="flex gap-2"><input type="date" defaultValue={o.deliveryDate || o.preferredSlots?.[0]?.date || ""} id={`d${o.id}`} className={inp} /><input type="time" defaultValue={o.deliveryTime || o.preferredSlots?.[0]?.time || "10:00"} id={`t${o.id}`} className={inp} /></span></Field>
+        <div className="flex gap-2 mb-3"><Btn onClick={() => schedule(o, document.getElementById(`d${o.id}`).value, document.getElementById(`t${o.id}`).value)}>Programma consegna</Btn>{o.status !== "consegnato" && <Btn onClick={() => deliver([o.id])}>Segna consegnato</Btn>}{o.status === "consegnato" && o.paymentStatus === "da_pagare" && <Btn onClick={() => pay([o.id])}>Segna pagato</Btn>}</div>
+        {o.addressSnapshot && <Field label="Indirizzo"><span className="text-sm">{o.addressSnapshot}</span></Field>}
+        <div className="bg-gray-50 rounded-xl p-3 text-sm">{o.items.map((it, i) => <div key={i} className="flex justify-between py-0.5"><span>{it.name}</span><b>×{it.qty}</b></div>)}<div className="flex justify-between border-t border-gray-200 mt-2 pt-2"><span>Totale</span><b>{euro(o.total)}</b></div></div>
+        {o.note && <p className="text-sm text-gray-600 mt-3">Nota: {o.note}</p>}
+      </>
+    );
+  }
+
+  if (sel.k === "cleaning") {
+    const c = s.cleanings.find((x) => x.id === sel.id);
+    if (!c) return null;
+    const a = A(c.apartmentId);
+    const n = c.next || {};
+    const r = c.report || {};
+    const host = P.modeOf(s, a?.clientId) === "host";
+    return wrap(
+      <>
+        <h2 className="text-lg font-bold">{a?.name} · {dm(c.date)}</h2>
+        <div className="text-xs text-gray-500 mb-3">{C(a?.clientId)?.name} · da {c.source}</div>
+        {c.status === "da_confermare" && <div className="bg-amber-50 text-amber-900 rounded-xl p-3 mb-3 text-sm">Data bloccata nel calendario: la pulizia va fatta?<div className="flex gap-2 mt-2"><Btn pri onClick={() => { P.confirmBlocked(c.id, true); say("Pulizia confermata"); }}>Sì, va fatta</Btn><Btn onClick={() => { P.confirmBlocked(c.id, false); say("Pulizia non necessaria"); }}>Non serve</Btn></div></div>}
+        <Field label="Stato"><Pill c={PST[c.status]?.[1]}>{PST[c.status]?.[0]}</Pill></Field>
+        <Field label="Prossimo arrivo"><span className="text-sm">{n.set ? (n.arrival ? `${n.arrival === c.date ? "stesso giorno" : dm(n.arrival)} · ${n.nights} notti` : "nessuno") : "—"}</span></Field>
+        <Field label="Ospiti da preparare"><span className="text-sm">{c.guests || "non indicati"}</span></Field>
+        <Field label="Addetta">{["fatta", "annullata", "da_confermare"].includes(c.status) ? <span className="text-sm">{c.cleanerId ? W(c.cleanerId)?.name : r.doneBy || "—"}</span> : <select value={c.cleanerId || ""} disabled={host} onChange={(e) => assign(c, e.target.value)} className={inp}><option value="">— scegli —</option>{P.cleanersFor(s, a?.clientId).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>}</Field>
+        {r.extraMin ? <Field label="Straordinario"><span className="text-sm">{P.hm(r.extraMin)} · {r.extraNote}</span></Field> : null}
+        {r.damages ? <Field label="Danni"><span className="text-sm text-rose-700">{r.damages}</span></Field> : null}
+        {(r.issues || []).map((i) => <Field key={i.id} label={i.type}><span className="text-sm text-rose-700">{i.text}</span></Field>)}
+        {(r.notes || []).length > 0 && <div className="mt-3"><div className="text-xs font-bold text-gray-500 mb-1">Appunti</div>{r.notes.map((x) => <div key={x.id} className="text-sm py-1 border-t border-gray-100">{x.ask ? <b>Domanda: </b> : null}{x.text}<div className="text-[11px] text-gray-400">{x.by}</div></div>)}</div>}
+        <div className="flex gap-2 mt-3"><Btn onClick={() => setSel({ k: "apt", id: a.id })}>Apri appartamento</Btn></div>
+      </>
+    );
+  }
+
+  if (sel.k === "cleaner") {
+    const w = W(sel.id);
+    if (!w) return null;
+    const month = new Date().toLocaleDateString("sv-SE").slice(0, 7);
+    const h = w.ownerClientId ? null : P.hoursFor(s, w.id, month);
+    return wrap(
+      <>
+        <h2 className="text-lg font-bold">{w.name}</h2>
+        <div className="text-xs text-gray-500 mb-3">{w.email}{w.phone ? ` · ${w.phone}` : ""}</div>
+        <Field label="Di chi"><span className="text-sm">{w.ownerClientId ? C(w.ownerClientId)?.name : "Lavanderia"}</span></Field>
+        {h && <Field label="Ore del mese"><span className="text-sm">{P.hm(h.totalMin)} ({h.count} pulizie, straordinari {P.hm(h.extraMin)})</span></Field>}
+        <div className="text-xs font-bold text-gray-500 mt-3 mb-1">Prossimi turni</div>
+        {s.cleanings.filter((c) => c.cleanerId === w.id && !["fatta", "annullata"].includes(c.status)).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 10).map((c) => <button key={c.id} onClick={() => setSel({ k: "cleaning", id: c.id })} className="w-full flex justify-between py-1.5 border-t border-gray-100 text-sm text-left"><span>{dm(c.date)} · {A(c.apartmentId)?.name}</span><span className="text-xs text-gray-400">{c.guests ? `${c.guests} ospiti` : ""}</span></button>)}
+        <div className="flex gap-2 mt-3"><Btn onClick={() => viewAs("addetta", w.id)}>Vedi l'app come lei</Btn></div>
+      </>
+    );
+  }
+
+  if (sel.k === "apt") {
+    const a = A(sel.id);
+    if (!a) return null;
+    const b = P.bedsOf(a) || { double: 0, single: 0 };
+    const sync = a.sync || {};
+    return wrap(
+      <>
+        <h2 className="text-lg font-bold">{a.name}</h2>
+        <div className="text-xs text-gray-500 mb-3">{C(a.clientId)?.name}</div>
+        <Field label="Nome"><input defaultValue={a.name} onBlur={(e) => e.target.value !== a.name && setAptField(a, { name: e.target.value }, `nome → ${e.target.value}`)} className={inp} /></Field>
+        <Field label="Indirizzo"><input defaultValue={a.address} onBlur={(e) => e.target.value !== a.address && setAptField(a, { address: e.target.value }, `indirizzo → ${e.target.value}`)} className={inp} /></Field>
+        <Field label="Letti"><span className="flex gap-2 items-center text-sm"><input type="number" min="0" defaultValue={b.double} onBlur={(e) => Number(e.target.value) !== b.double && setAptField(a, { info: { ...(a.info || {}), beds: { ...b, double: Number(e.target.value) || 0, confirmed: true } } }, `letti matrimoniali → ${e.target.value}`)} className={`${inp} w-16`} /> matr. <input type="number" min="0" defaultValue={b.single} onBlur={(e) => Number(e.target.value) !== b.single && setAptField(a, { info: { ...(a.info || {}), beds: { ...b, single: Number(e.target.value) || 0, confirmed: true } } }, `letti singoli → ${e.target.value}`)} className={`${inp} w-16`} /> sing.</span></Field>
+        <Field label="Ore a forfait"><input type="number" step="0.25" min="0" defaultValue={a.info?.hoursFlat ?? ""} onBlur={(e) => setAptField(a, { info: { ...(a.info || {}), hoursFlat: e.target.value === "" ? null : Number(e.target.value) } }, `ore a forfait → ${e.target.value || "nessuna"}`)} className={inp} /></Field>
+        <Field label="Prezzo pulizia (€)"><input type="number" min="0" defaultValue={a.price} onBlur={(e) => Number(e.target.value) !== a.price && setAptField(a, { price: Number(e.target.value) || 0 }, `prezzo pulizia → ${euro(e.target.value)}`)} className={inp} /></Field>
+        <Field label="Orari pulizia"><span className="flex gap-1 items-center"><input type="time" defaultValue={a.cleaningFrom} onBlur={(e) => e.target.value !== a.cleaningFrom && setAptField(a, { cleaningFrom: e.target.value }, `pulizia dalle ${e.target.value}`)} className={inp} />–<input type="time" defaultValue={a.cleaningTo} onBlur={(e) => e.target.value !== a.cleaningTo && setAptField(a, { cleaningTo: e.target.value }, `pulizia fino alle ${e.target.value}`)} className={inp} /></span></Field>
+        <Field label="Posizione">{P.mapsHref(a) ? <a href={P.mapsHref(a)} target="_blank" rel="noreferrer" className="text-sm text-blue-700">Apri in Google Maps</a> : <span className="text-sm text-rose-600">mancante</span>}</Field>
+        <Field label="Calendari"><span className="text-sm">{a.icalLinks.length ? a.icalLinks.map((l) => l.platform).join(", ") : <span className="text-rose-600">nessuno</span>}{sync.at ? <div className={`text-[11px] ${sync.ok === false ? "text-rose-600" : "text-gray-400"}`}>{sync.ok === false ? sync.error : "letto"} · {new Date(sync.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</div> : null}</span></Field>
+        <div className="flex gap-2 mt-3 flex-wrap">
+          <Btn onClick={async () => { say("Leggo il calendario…"); const r = await P.syncIcal(a.id); say(r && r.ok ? `Calendario letto: ${r.created || 0} nuove pulizie` : `Non letto: ${(r && r.error) || "riprova"}`); }}>Aggiorna calendario</Btn>
+          {s.services[a.clientId]?.guida && <Btn onClick={() => viewAs("ospite", a.id)}>Vedi la guida</Btn>}
+        </div>
+      </>
+    );
+  }
+  return null;
+}

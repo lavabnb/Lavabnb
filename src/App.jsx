@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useLayoutEffect } from "react";
+import CrmApp from "./crm/CrmApp";
+import { logChange } from "./crm/audit";
 import {
   Plus,
   ChevronLeft,
@@ -6520,17 +6522,25 @@ function ClienteDashboard({ data, client, actions }) {
     if ((extra.pulizie || extra.guida) && pulizieState.loaded) syncFromAddresses(client.id, strutture);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [extra.pulizie, extra.guida, pulizieState.loaded, strutture.length, client.id]);
+  // Sezioni che la lavanderia ha scelto di mostrare a questo cliente (dal CRM); di base tutte
+  const shown = { biancheria: true, riepilogo: true, pulizie: true, guida: true, ...(extra.sections || {}) };
   const bottomItems = [
-    { key: "ordini", label: "Biancheria", icon: <Shirt size={18} /> },
-    { key: "riepilogo", label: "Riepilogo", icon: <BarChart3 size={18} /> },
-    ...(extra.pulizie ? [{ key: "pulizie", label: "Pulizie", icon: <Sparkles size={18} />, badge: (pendingReview(pulizieState, client.id) ? 1 : 0) + pulizieState.notifications.filter((n) => n.to === `client:${client.id}` && !n.read && ["segnalazione", "conferma", "prenotazione", "info"].includes(n.kind)).length }] : []),
-    ...(extra.guida
+    ...(shown.biancheria !== false ? [{ key: "ordini", label: "Biancheria", icon: <Shirt size={18} /> }] : []),
+    ...(shown.riepilogo !== false ? [{ key: "riepilogo", label: "Riepilogo", icon: <BarChart3 size={18} /> }] : []),
+    ...(extra.pulizie && shown.pulizie !== false ? [{ key: "pulizie", label: "Pulizie", icon: <Sparkles size={18} />, badge: (pendingReview(pulizieState, client.id) ? 1 : 0) + pulizieState.notifications.filter((n) => n.to === `client:${client.id}` && !n.read && ["segnalazione", "conferma", "prenotazione", "info"].includes(n.kind)).length }] : []),
+    ...(extra.guida && shown.guida !== false
       ? [{ key: "guida", label: "Guida", icon: <BookOpen size={18} />, badge: pulizieState.requests.filter((r) => r.status === "nuova" && pulizieState.apartments.some((a) => a.id === r.apartmentId && a.clientId === client.id)).length }]
       : []),
     { key: "messaggi", label: "Messaggi", icon: <MessageSquare size={18} /> },
   ];
 
-  if ((tab === "pulizie" && extra.pulizie) || (tab === "guida" && extra.guida)) {
+  // Se la sezione aperta è stata nascosta, si passa alla prima disponibile
+  useEffect(() => {
+    if (!bottomItems.some((it) => it.key === tab)) setTab(bottomItems[0]?.key || "messaggi");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown.biancheria, shown.riepilogo, shown.pulizie, shown.guida, extra.pulizie, extra.guida]);
+
+  if ((tab === "pulizie" && extra.pulizie && shown.pulizie !== false) || (tab === "guida" && extra.guida && shown.guida !== false)) {
     return (
       <div className="flex flex-col h-full relative">
         <div className="flex-1 overflow-y-auto">
@@ -6798,7 +6808,7 @@ function ClienteView({ data, client, actions }) {
 }
 
 // ================= APP ROOT =================
-function MainApp() {
+function MainApp({ crm = false }) {
   const [authUser, setAuthUser] = useState(undefined); // undefined = in caricamento, null = non loggato
   // Ruolo RFID dal database: undefined = in verifica, "operatore" = accesso solo alla Biancheria RFID
   const [rfidRole, setRfidRole] = useState(undefined);
@@ -6850,6 +6860,24 @@ function MainApp() {
       if (user) await refresh();
     })();
   }, [refresh]);
+
+  // Le modifiche ai dati fatte da un host finiscono nel registro del CRM (con il valore di prima, per poterle annullare)
+  const logHostChange = (op, id, fields) => {
+    if (!data || data.isStaff) return;
+    const me = data.clients.find((c) => c.userId === authUser?.id);
+    if (!me) return;
+    if (op === "client.profile") {
+      const before = { businessName: me.name, phone: me.account.phone, deliveryAddress: me.account.deliveryAddress, billingName: me.account.billingName, billingVat: me.account.billingVat, billingAddress: me.account.billingAddress, clientType: me.clientType };
+      const changed = Object.keys(fields).filter((k) => (fields[k] || "") !== (before[k] || ""));
+      if (!changed.length) return;
+      logChange({ who: me.name, role: "host", entity: "cliente", entityId: me.id, label: `dati aggiornati (${changed.map((k) => ({ businessName: "nome", phone: "telefono", deliveryAddress: "indirizzo consegna", billingName: "intestazione", billingVat: "partita IVA", billingAddress: "indirizzo fatturazione", clientType: "tipo cliente" })[k] || k).join(", ")})`, op, before, after: fields });
+    } else if (op === "address.update") {
+      const old = (data.addresses || []).find((a) => a.id === id);
+      logChange({ who: me.name, role: "host", entity: "struttura", entityId: id, label: `struttura "${old?.label || fields.label || ""}" modificata`, op, before: old ? { label: old.label, address: old.address, intercom: old.intercom, floor: old.floor, unit: old.unit, notes: old.notes } : null, after: fields });
+    } else if (op === "address.create") {
+      logChange({ who: me.name, role: "host", entity: "struttura", entityId: id, label: `nuova struttura "${fields.label || fields.address || ""}"`, op, after: fields });
+    }
+  };
 
   const actions = {
     setClientPrice: async (clientId, itemId, price) => {
@@ -6985,6 +7013,7 @@ function MainApp() {
       return res;
     },
     createAddress: async (clientId, fields) => {
+      logHostChange("address.create", clientId, fields);
       const res = await api.createAddress(clientId, fields);
       await refresh();
       return res;
@@ -7005,6 +7034,7 @@ function MainApp() {
       return res;
     },
     updateAddress: async (addressId, fields) => {
+      logHostChange("address.update", addressId, fields);
       const res = await api.updateAddress(addressId, fields);
       await refresh();
       return res;
@@ -7015,6 +7045,7 @@ function MainApp() {
       return res;
     },
     completeProfile: async (clientId, fields) => {
+      logHostChange("client.profile", clientId, fields);
       const res = await api.completeProfile(clientId, fields);
       await refresh();
       return res;
@@ -7153,6 +7184,30 @@ function MainApp() {
 
   const client = !data.isStaff ? data.clients.find((c) => c.userId === authUser.id) : null;
 
+  if (crm) {
+    if (!data.isStaff) {
+      return (
+        <div className="min-h-screen flex flex-col items-center justify-center p-8 text-center bg-gray-50">
+          <img src="/logo.png" alt="LavaBNB" className="h-10 mb-4" />
+          <div className="font-bold text-gray-900 mb-1">Accesso riservato alla lavanderia</div>
+          <p className="text-sm text-gray-500 mb-4">Questo account non può aprire il CRM.</p>
+          <button onClick={() => { window.location.href = "/"; }} className="bg-gray-900 text-white rounded-xl px-4 py-2 text-sm font-bold">Apri l'app</button>
+        </div>
+      );
+    }
+    // "Vedi come": le schermate vere dell'app, con i dati veri
+    const renderAs = (kind, id) => {
+      if (kind === "host") {
+        const c = data.clients.find((x) => String(x.id) === String(id));
+        return c ? <div className="flex-1 overflow-hidden flex flex-col"><ClienteView data={data} client={c} actions={actions} /></div> : null;
+      }
+      if (kind === "addetta") return <div className="flex-1 overflow-hidden flex flex-col"><AddettaView cleanerId={id} onLogout={() => {}} /></div>;
+      if (kind === "ospite") return <div className="flex-1 overflow-hidden flex flex-col"><div className="flex-1 overflow-y-auto"><GuidaOspiteView apartmentId={id} /></div></div>;
+      return <div className="flex-1 overflow-hidden flex flex-col"><LavanderiaView data={data} actions={actions} /></div>;
+    };
+    return <CrmApp data={data} actions={actions} renderAs={renderAs} userEmail={authUser.email} onExit={() => { window.location.href = "/"; }} />;
+  }
+
   return (
     <div className="min-h-screen bg-gray-100 flex justify-center sm:py-6 sm:px-3">
       <div className="w-full max-w-md bg-white sm:rounded-[2rem] shadow-sm border border-gray-100 flex flex-col h-[100dvh] sm:h-[820px] overflow-hidden">
@@ -7181,7 +7236,9 @@ export default function App() {
   const params = new URLSearchParams(window.location.search);
   const guida = params.get("guida");
   if (guida) return <GuestGuide apartmentId={guida} page={params.get("pagina") || undefined} />;
-  return <MainApp />;
+  // CRM per computer, riservato alla lavanderia: lavabnb.vercel.app/crm
+  const crm = /^\/crm(\/|$)/.test(window.location.pathname) || params.has("crm") || (typeof window !== "undefined" && window.__lavabnbCrm);
+  return <MainApp crm={!!crm} />;
 }
 
 function GuestGuide({ apartmentId, page }) {

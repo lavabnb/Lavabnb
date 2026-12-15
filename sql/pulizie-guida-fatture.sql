@@ -36,6 +36,8 @@ create table if not exists pz_services (
 alter table pz_services add column if not exists kit jsonb not null default '{}'::jsonb;
 -- (aggiornamento dic 2026) chi gestisce le pulizie: 'lavanderia' (affidate) oppure 'host' (con le sue addette)
 alter table pz_services add column if not exists mode text not null default 'lavanderia';
+-- (aggiornamento dic 2026, CRM) sezioni visibili nell'app del cliente: {"biancheria":true,"riepilogo":true,"pulizie":true,"guida":true}
+alter table pz_services add column if not exists sections jsonb not null default '{}'::jsonb;
 
 create table if not exists pz_cleaners (
   id text primary key default gen_random_uuid()::text,
@@ -79,6 +81,8 @@ alter table pz_apartments add column if not exists guida_off boolean not null de
 create unique index if not exists pz_apartments_address on pz_apartments(client_id, address_id) where address_id is not null;
 -- (aggiornamento dic 2026) ore a forfait, posizione sulla mappa: {"hoursFlat":2.5,"lat":..,"lng":..,"mapUrl":".."}
 alter table pz_apartments add column if not exists info jsonb not null default '{}'::jsonb;
+-- (aggiornamento dic 2026, CRM) esito dell'ultima lettura dei calendari: {"at":..,"ok":true,"error":"",...}
+alter table pz_apartments add column if not exists sync jsonb not null default '{}'::jsonb;
 
 create table if not exists pz_cleanings (
   id text primary key default gen_random_uuid()::text,
@@ -190,6 +194,24 @@ alter table pz_kit_events add column if not exists status text not null default 
 alter table pz_kit_events drop column if exists qty;
 alter table pz_kit_events drop constraint if exists pz_kit_events_kind_check;
 create index if not exists pz_kit_events_apt on pz_kit_events(apartment_id);
+
+-- (aggiornamento dic 2026, CRM) registro modifiche: chi ha cambiato cosa, con il valore di prima per annullare
+create table if not exists pz_audit (
+  id text primary key default gen_random_uuid()::text,
+  created_at timestamptz not null default now(),
+  who text not null default '',
+  who_role text not null default 'lavanderia',
+  user_id text default auth.user_id(),
+  entity text not null default '',
+  entity_id text not null default '',
+  label text not null default '',
+  op text not null default '',
+  before jsonb,
+  after jsonb,
+  undone boolean not null default false,
+  seen boolean not null default false
+);
+create index if not exists pz_audit_created on pz_audit(created_at desc);
 
 create table if not exists pz_requests (
   id text primary key default gen_random_uuid()::text,
@@ -322,7 +344,7 @@ do $$
 declare t text;
 begin
   foreach t in array array['pz_settings','pz_services','pz_cleaners','pz_apartments','pz_cleanings','pz_reviews',
-    'pz_hour_adjustments','pz_payslips','pz_notifications','pz_guides','pz_requests','pz_company','pz_invoices','pz_kit_events']
+    'pz_hour_adjustments','pz_payslips','pz_notifications','pz_guides','pz_requests','pz_company','pz_invoices','pz_kit_events','pz_audit']
   loop
     execute format('alter table %I enable row level security', t);
     execute format('grant select, insert, update, delete on %I to authenticated', t);
@@ -430,6 +452,10 @@ create policy pz_kit_update on pz_kit_events for update to authenticated
   using (kind = 'richiesta' and (apartment_id in (select pz_my_apartment_ids()) or apartment_id in (select pz_my_cleaner_apartment_ids())))
   with check (kind = 'richiesta' and status in ('aperta', 'annullata'));
 create policy pz_kit_staff on pz_kit_events for all to authenticated using (pz_is_staff()) with check (pz_is_staff());
+
+-- Registro modifiche: chiunque collegato scrive le proprie modifiche, solo la lavanderia lo legge e lo aggiorna
+create policy pz_audit_insert on pz_audit for insert to authenticated with check (user_id = auth.user_id());
+create policy pz_audit_staff on pz_audit for all to authenticated using (pz_is_staff()) with check (pz_is_staff());
 
 -- Dati aziendali e fatture: solo la lavanderia
 create policy pz_company_staff on pz_company for all to authenticated using (pz_is_staff()) with check (pz_is_staff());

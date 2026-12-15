@@ -10,6 +10,8 @@ let schemaV3 = false;
 export const hasSchemaV3 = () => schemaV3;
 // Aggiornamento "pulizie gestite dall'host": pz_services.mode e pz_cleaners.owner_client_id
 let schemaV4 = false;
+// Aggiornamento "CRM": pz_services.sections
+let schemaV5 = false;
 const num = (v) => (v != null && v !== "" && !isNaN(Number(v)) ? Number(v) : v);
 const time5 = (t) => (t ? String(t).slice(0, 5) : t);
 
@@ -21,7 +23,7 @@ const fromDb = {
     checkoutTime: time5(r.checkout_time), cleaningFrom: time5(r.cleaning_from), cleaningTo: time5(r.cleaning_to),
     kit: r.kit, autoOrder: r.auto_order, preferredCleanerId: r.preferred_cleaner_id, price: Number(r.price),
     addressId: r.address_id, pulizieOff: !!r.pulizie_off, guidaOff: !!r.guida_off,
-    info: r.info || {},
+    info: r.info || {}, sync: r.sync && Object.keys(r.sync).length ? r.sync : null,
   }),
   cleanings: (r) => ({
     id: r.id, apartmentId: r.apartment_id, date: r.date, time: time5(r.time), source: r.source, note: r.note || "",
@@ -98,6 +100,7 @@ export async function loadAll() {
   schemaV3 = !probe3a.error && !probe3b.error && !kits.error;
   const [p4a, p4b] = await Promise.all([neon.from("pz_services").select("mode").limit(1), neon.from("pz_cleaners").select("owner_client_id").limit(1)]);
   schemaV4 = !p4a.error && !p4b.error;
+  schemaV5 = !(await neon.from("pz_services").select("sections").limit(1)).error;
   const firstError = [who, settings, services, cleaners, apartments, cleanings].find((r) => r.error);
   if (firstError) {
     const msg = firstError.error.message || "";
@@ -105,7 +108,7 @@ export async function loadAll() {
     return { ok: false, setupNeeded: missing, error: msg };
   }
   const svc = {};
-  (services.data || []).forEach((r) => { svc[r.client_id] = { pulizie: r.pulizie, guida: r.guida, kit: r.kit && Object.keys(r.kit).length ? r.kit : null, mode: r.mode || "lavanderia" }; });
+  (services.data || []).forEach((r) => { svc[r.client_id] = { pulizie: r.pulizie, guida: r.guida, kit: r.kit && Object.keys(r.kit).length ? r.kit : null, mode: r.mode || "lavanderia", sections: r.sections && Object.keys(r.sections).length ? r.sections : null }; });
   const gd = {};
   (guides.data || []).forEach((r) => { gd[r.apartment_id] = r.data || {}; });
   return {
@@ -166,7 +169,7 @@ export async function deleteRows(collection, ids) {
   return error;
 }
 export async function saveService(clientId, v) {
-  const { error } = await neon.from("pz_services").upsert([{ client_id: String(clientId), pulizie: !!v.pulizie, guida: !!v.guida, ...(schemaV3 ? { kit: v.kit || {} } : {}), ...(schemaV4 ? { mode: v.mode || "lavanderia" } : {}) }], { onConflict: "client_id" });
+  const { error } = await neon.from("pz_services").upsert([{ client_id: String(clientId), pulizie: !!v.pulizie, guida: !!v.guida, ...(schemaV3 ? { kit: v.kit || {} } : {}), ...(schemaV4 ? { mode: v.mode || "lavanderia" } : {}), ...(schemaV5 ? { sections: v.sections || {} } : {}) }], { onConflict: "client_id" });
   return error;
 }
 export async function saveSettings(settings) {

@@ -6809,6 +6809,12 @@ function ClienteView({ data, client, actions }) {
 
 // ================= APP ROOT =================
 function MainApp({ crm = false }) {
+  // CRM aperto o no: si passa all'app del telefono senza ricaricare la pagina
+  const [crmOn, setCrmOn] = useState(crm);
+  const leaveCrm = () => {
+    try { if (/^\/crm/.test(window.location.pathname)) window.history.replaceState(null, "", "/"); } catch (e) { /* anteprima */ }
+    setCrmOn(false);
+  };
   const [authUser, setAuthUser] = useState(undefined); // undefined = in caricamento, null = non loggato
   // Ruolo RFID dal database: undefined = in verifica, "operatore" = accesso solo alla Biancheria RFID
   const [rfidRole, setRfidRole] = useState(undefined);
@@ -7184,14 +7190,14 @@ function MainApp({ crm = false }) {
 
   const client = !data.isStaff ? data.clients.find((c) => c.userId === authUser.id) : null;
 
-  if (crm) {
+  if (crmOn) {
     if (!data.isStaff) {
       return (
         <div className="min-h-screen flex flex-col items-center justify-center p-8 text-center bg-gray-50">
           <img src="/logo.png" alt="LavaBNB" className="h-10 mb-4" />
           <div className="font-bold text-gray-900 mb-1">Accesso riservato alla lavanderia</div>
           <p className="text-sm text-gray-500 mb-4">Questo account non può aprire il CRM.</p>
-          <button onClick={() => { window.location.href = "/"; }} className="bg-gray-900 text-white rounded-xl px-4 py-2 text-sm font-bold">Apri l'app</button>
+          <button onClick={leaveCrm} className="bg-gray-900 text-white rounded-xl px-4 py-2 text-sm font-bold">Apri l'app</button>
         </div>
       );
     }
@@ -7205,7 +7211,7 @@ function MainApp({ crm = false }) {
       if (kind === "ospite") return <div className="flex-1 overflow-hidden flex flex-col"><div className="flex-1 overflow-y-auto"><GuidaOspiteView apartmentId={id} /></div></div>;
       return <div className="flex-1 overflow-hidden flex flex-col"><LavanderiaView data={data} actions={actions} /></div>;
     };
-    return <CrmApp data={data} actions={actions} renderAs={renderAs} userEmail={authUser.email} onExit={() => { window.location.href = "/"; }} />;
+    return <CrmApp data={data} actions={actions} renderAs={renderAs} userEmail={authUser.email} onExit={leaveCrm} />;
   }
 
   return (

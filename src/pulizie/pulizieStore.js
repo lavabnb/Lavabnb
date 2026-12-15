@@ -28,8 +28,9 @@ function pickCleaner(s, apt, date, time) {
 function createCleaning(s, apt, date, time, source, note) {
   if (s.cleanings.some((c) => c.apartmentId === apt.id && c.date === date)) return s; // nessun doppione
   const { cleanerId, assignedBy } = pickCleaner(s, apt, date, time);
-  let n = { ...s, cleanings: [...s.cleanings, { id: nextId("c"), apartmentId: apt.id, date, time, source, note, cleanerId, assignedBy, helpers: [], status: cleanerId ? "assegnata" : "da_assegnare", checklist: {} }] };
-  if (cleanerId) n = withNotify(n, `cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${date.split("-").reverse().slice(0, 2).join("/")}`);
+  const id = nextId("c");
+  let n = { ...s, cleanings: [...s.cleanings, { id, apartmentId: apt.id, date, time, source, note, cleanerId, assignedBy, helpers: [], status: cleanerId ? "assegnata" : "da_assegnare", checklist: {} }] };
+  if (cleanerId) n = withNotify(n, `cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${date.split("-").reverse().slice(0, 2).join("/")}`, `cleaning:${id}`);
   else n = withNotify(n, "admin", "assegnare", `Pulizia da assegnare: ${apt.name}`);
   return n;
 }
@@ -72,7 +73,7 @@ function demoState() {
 
   // Notifiche in app: to = "admin" | "cleaner:<id>" | "client:<id>"
   notifications: [
-    { id: "n-1", to: "cleaner:cl-1", kind: "turno", text: "Nuova pulizia assegnata: App. Mestre", date: new Date(Date.now() - 36e5 * 3).toISOString(), read: false },
+    { id: "n-1", to: "cleaner:cl-1", kind: "turno", ref: "cleaning:c-10", text: "Nuova pulizia assegnata: App. Mestre", date: new Date(Date.now() - 36e5 * 3).toISOString(), read: false },
     { id: "n-2", to: "cleaner:cl-1", kind: "mancia", text: "Un ospite di App. Mestre ha aperto il tuo link PayPal per lasciarti una mancia", date: new Date(Date.now() - 36e5 * 20).toISOString(), read: false },
     { id: "n-4", to: "admin", kind: "fatta", ref: "cleaning:c-4", text: "App. Mestre: straordinario di 45 min e danni segnalati", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
     { id: "n-8", to: "client:1", kind: "prenotazione", ref: "cleaning:c-10", text: "App. Mestre pulizia domani: nuova prenotazione prima del previsto · arrivo dopodomani, 4 ospiti per 2 notti", date: new Date().toISOString(), read: false },
@@ -377,7 +378,7 @@ export function assignCleaner(cleaningId, cleanerId) {
         ? { ...c, cleanerId: cleanerId || null, assignedBy: cleanerId ? "lavanderia" : null, status: c.status === "fatta" ? "fatta" : cleanerId ? "assegnata" : "da_assegnare" }
         : c),
     };
-    if (cleanerId && cleanerId !== c0.cleanerId) n = withNotify(n, `cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${c0.date.split("-").reverse().slice(0, 2).join("/")}`);
+    if (cleanerId && cleanerId !== c0.cleanerId) n = withNotify(n, `cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${c0.date.split("-").reverse().slice(0, 2).join("/")}`, `cleaning:${cleaningId}`);
     if (c0.cleanerId && c0.cleanerId !== cleanerId) n = withNotify(n, `cleaner:${c0.cleanerId}`, "turno", `Pulizia tolta dai tuoi turni: ${apt.name}, ${c0.date.split("-").reverse().slice(0, 2).join("/")}`);
     return n;
   });

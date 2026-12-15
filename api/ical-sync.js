@@ -131,13 +131,13 @@ async function syncApartment(apt, settings) {
         const { cleanerId, assignedBy } = await pickCleaner(settings, apt, date, old.time || apt.cleaning_from || "10:00");
         await q(`update pz_cleanings set status = $2, cleaner_id = $3, assigned_by = $4, source = $5 where id = $1`, [old.id, cleanerId ? "assegnata" : "da_assegnare", cleanerId, assignedBy, sources[date]]);
         created++;
-        if (cleanerId) await notify(`cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${short(date)}`);
+        if (cleanerId) await notify(`cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${short(date)}`, `cleaning:${old.id}`);
         continue;
       }
       if (old.status === "annullata" && String(old.source || "").endsWith(AUTO)) {
         await q(`update pz_cleanings set status = $2, source = $3 where id = $1`, [old.id, old.cleaner_id ? "assegnata" : "da_assegnare", sources[date]]);
         created++;
-        if (old.cleaner_id) await notify(`cleaner:${old.cleaner_id}`, "turno", `Pulizia di nuovo in programma: ${apt.name}, ${short(date)}`);
+        if (old.cleaner_id) await notify(`cleaner:${old.cleaner_id}`, "turno", `Pulizia di nuovo in programma: ${apt.name}, ${short(date)}`, `cleaning:${old.id}`);
         else await notify("admin", "assegnare", `Pulizia da assegnare: ${apt.name}, ${short(date)}`);
       }
       continue;
@@ -165,7 +165,7 @@ async function syncApartment(apt, settings) {
     );
     if (!ins.length) continue;
     created++;
-    if (cleanerId) await notify(`cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${short(date)}`);
+    if (cleanerId) await notify(`cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${short(date)}`, `cleaning:${ins[0].id}`);
     else await notify("admin", "assegnare", `Pulizia da assegnare: ${apt.name}, ${short(date)}`);
   }
   // Chi arriva dopo ogni pulizia: ospiti da preparare, data di arrivo e notti. Se cambia (prenotazione arrivata

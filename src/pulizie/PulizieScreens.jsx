@@ -2089,13 +2089,35 @@ export function AddettaView({ cleanerId, onLogout }) {
     if (!list.length) return null;
     return (
       <div className="mb-4 space-y-2">
-        {list.map((n) => (
-          <div key={n.id} className="border border-blue-200 bg-blue-50 rounded-2xl p-3 flex items-start gap-3">
-            <span className="w-2 h-2 rounded-full bg-blue-600 mt-1.5 shrink-0" />
-            <div className="flex-1 text-sm text-blue-900">{n.text}<div className="text-[11px] text-blue-700 mt-0.5">{new Date(n.date).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</div></div>
-            <button onClick={() => P.markNotificationRead(n.id)} className="text-xs font-bold text-blue-800 border border-blue-300 bg-white rounded-full px-3 py-1">Ok</button>
-          </div>
-        ))}
+        {list.map((n) => {
+          // Se l'avviso riguarda una pulizia: in evidenza QUANDO va fatta (giorno e ora), poi il messaggio
+          const [k, id] = String(n.ref || "").split(":");
+          const c = k === "cleaning" ? s.cleanings.find((x) => x.id === id) : null;
+          const ca = c && apt(c.apartmentId);
+          const title = String(n.text).split(":")[0];
+          const when = c ? new Date(`${c.date}T12:00:00`).toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" }) : "";
+          return (
+            <div key={n.id} className="border border-blue-200 bg-blue-50 rounded-2xl p-3">
+              {c ? (
+                <>
+                  <div className="text-[11px] font-bold text-blue-700 uppercase">{title}</div>
+                  <div className="text-base font-bold text-gray-900">{c.date === P.todayISO() ? "Oggi" : when.charAt(0).toUpperCase() + when.slice(1)}{` · ${ca?.cleaningFrom || c.time}`}</div>
+                  <div className="text-sm text-gray-700">{ca?.name}{ca?.address ? ` · ${ca.address}` : ""}</div>
+                  {!/^(Nuova pulizia assegnata|Pulizia di nuovo in programma)/.test(n.text) && <div className="text-xs text-blue-900 mt-1">{n.text}</div>}
+                </>
+              ) : (
+                <div className="text-sm text-blue-900">{n.text}</div>
+              )}
+              <div className="flex items-center justify-between mt-2">
+                <span className="text-[11px] text-blue-700">Avviso ricevuto il {new Date(n.date).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+                <span className="flex gap-2">
+                  {c && <button onClick={() => { P.markNotificationRead(n.id); setOpenId(c.id); }} className="text-xs font-bold bg-gray-900 text-white rounded-full px-3 py-1">Apri</button>}
+                  <button onClick={() => P.markNotificationRead(n.id)} className="text-xs font-bold text-blue-800 border border-blue-300 bg-white rounded-full px-3 py-1">Ok</button>
+                </span>
+              </div>
+            </div>
+          );
+        })}
       </div>
     );
   };

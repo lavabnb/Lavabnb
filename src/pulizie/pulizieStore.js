@@ -23,10 +23,18 @@ export function cleanersFor(s, clientId) {
   return modeOf(s, clientId) === "host" ? s.cleaners.filter((c) => c.ownerClientId != null && String(c.ownerClientId) === String(clientId)) : s.cleaners.filter((c) => !c.ownerClientId);
 }
 // Assegnazione automatica: addetta preferita se libera a quell'ora, altrimenti l'addetta con meno pulizie quel giorno
+// Modo di assegnazione: "auto" (preferita, poi la più libera), "preferita" (solo la preferita), "manuale"
+export function assignModeOf(s) { return s.settings.assignMode || (s.settings.autoAssign === false ? "manuale" : "auto"); }
 function pickCleaner(s, apt, date, time) {
-  if (!s.settings.autoAssign && modeOf(s, apt.clientId) !== "host") return { cleanerId: null, assignedBy: null };
   const busy = (id) => s.cleanings.some((c) => c.date === date && c.time === time && (c.cleanerId === id || (c.helpers || []).some((h) => h.cleanerId === id)));
-  if (apt.preferredCleanerId && !busy(apt.preferredCleanerId)) return { cleanerId: apt.preferredCleanerId, assignedBy: "preferita" };
+  const team = cleanersFor(s, apt.clientId);
+  // una sola addetta: sempre a lei (se libera a quell'ora)
+  if (team.length === 1) return busy(team[0].id) ? { cleanerId: null, assignedBy: null } : { cleanerId: team[0].id, assignedBy: "unica" };
+  const mode = modeOf(s, apt.clientId) === "host" ? "auto" : assignModeOf(s);
+  if (mode === "manuale") return { cleanerId: null, assignedBy: null };
+  const pref = apt.preferredCleanerId && team.some((c) => c.id === apt.preferredCleanerId) ? apt.preferredCleanerId : null;
+  if (pref && !busy(pref)) return { cleanerId: pref, assignedBy: "preferita" };
+  if (mode === "preferita") return { cleanerId: null, assignedBy: null };
   const load = (id) => s.cleanings.filter((c) => c.date === date && c.cleanerId === id).length;
   const free = cleanersFor(s, apt.clientId).filter((c) => !busy(c.id)).sort((a, b) => load(a.id) - load(b.id));
   return free[0] ? { cleanerId: free[0].id, assignedBy: "auto" } : { cleanerId: null, assignedBy: null };
@@ -726,6 +734,12 @@ export function setRequestStatus(id, status) {
   update((s) => ({ ...s, requests: s.requests.map((r) => (r.id === id ? { ...r, status } : r)) }));
 }
 
+// Voci della checklist di una pulizia: quelle di base + i promemoria dell'host per l'appartamento
+export function checklistFor(s, apt) {
+  const base = (s.checklist || []).map((text, i) => ({ key: i, text }));
+  const extra = ((apt && apt.info && apt.info.tasks) || []).map((text, i) => ({ key: `t${i}`, text, host: true }));
+  return [...base, ...extra];
+}
 // ---------- Addetta ----------
 export function toggleChecklist(cleaningId, idx) {
   update((s) => ({

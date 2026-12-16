@@ -258,6 +258,15 @@ create table if not exists pz_invoices (
   created_at timestamptz not null default now(),
   unique (anno, progressivo)
 );
+-- (aggiornamento dic 2026) scadenza, pagamento, invio allo SdI, promemoria, cestino
+alter table pz_invoices add column if not exists scadenza date;
+alter table pz_invoices add column if not exists paid_at timestamptz;
+alter table pz_invoices add column if not exists sdi_sent_at timestamptz;
+alter table pz_invoices add column if not exists reminded_at timestamptz;
+alter table pz_invoices add column if not exists deleted_at timestamptz;
+-- il numero deve essere unico solo tra le fatture non eliminate (una fattura eliminata si può rifare con lo stesso numero)
+alter table pz_invoices drop constraint if exists pz_invoices_anno_progressivo_key;
+create unique index if not exists pz_invoices_num_live on pz_invoices (anno, progressivo) where deleted_at is null;
 
 -- Il prezzo a pulizia e il cliente di un appartamento li cambia solo la lavanderia
 create or replace function pz_protect_apartment() returns trigger
@@ -392,6 +401,43 @@ begin
 end;
 $$;
 
+-- Elimina una fattura (va nel cestino). Se era l'ultima emessa, il suo numero torna libero per rifarla.
+create or replace function pz_delete_invoice(p_id text) returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare
+  v pz_invoices;
+  v_freed boolean := false;
+begin
+  if not pz_is_staff() then raise exception 'Solo la lavanderia può eliminare fatture'; end if;
+  select * into v from pz_invoices where id = p_id and deleted_at is null;
+  if v.id is null then return jsonb_build_object('ok', false, 'error', 'Fattura non trovata'); end if;
+  if v.sdi_sent_at is not null then
+    return jsonb_build_object('ok', false, 'error', 'Questa fattura è già stata inviata allo SdI: non si elimina, serve una nota di credito');
+  end if;
+  update pz_invoices set deleted_at = now() where id = p_id;
+  update pz_company set next_number = next_number - 1
+   where id = 1 and year = v.anno and next_number = v.progressivo + 1
+  returning true into v_freed;
+  return jsonb_build_object('ok', true, 'freed', coalesce(v_freed, false));
+end;
+$$;
+-- Ripristina una fattura eliminata (se il suo numero non è stato riusato)
+create or replace function pz_restore_invoice(p_id text) returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare v pz_invoices;
+begin
+  if not pz_is_staff() then raise exception 'Solo la lavanderia può ripristinare fatture'; end if;
+  select * into v from pz_invoices where id = p_id and deleted_at is not null;
+  if v.id is null then return jsonb_build_object('ok', false, 'error', 'Fattura non trovata nel cestino'); end if;
+  if exists (select 1 from pz_invoices where anno = v.anno and progressivo = v.progressivo and deleted_at is null) then
+    return jsonb_build_object('ok', false, 'error', 'Il numero ' || v.numero || ' è già stato usato da un''altra fattura');
+  end if;
+  update pz_invoices set deleted_at = null where id = p_id;
+  update pz_company set next_number = greatest(next_number, v.progressivo + 1) where id = 1 and year = v.anno;
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
 -- ---------- Permessi (Row Level Security) ----------
 do $$
 declare t text;
@@ -404,10 +450,15 @@ begin
   end loop;
 end $$;
 grant execute on function pz_is_staff(), pz_my_client_ids(), pz_my_cleaner_id(), pz_my_cleaner_apartment_ids(),
-  pz_my_apartment_ids(), pz_whoami(), pz_claim_cleaner(), pz_claim_account(), pz_next_invoice_number() to authenticated;
+  pz_my_apartment_ids(), pz_whoami(), pz_claim_cleaner(), pz_claim_account(), pz_next_invoice_number(),
+  pz_delete_invoice(text), pz_restore_invoice(text) to authenticated;
 
 -- (aggiornamento dic 2026, inviti) la lavanderia crea clienti senza account: l'account arriva quando si attivano
 alter table clients alter column user_id drop not null;
+-- (aggiornamento dic 2026) cestino: clienti, strutture e ordini eliminati restano 7 giorni e si possono ripristinare
+alter table clients add column if not exists deleted_at timestamptz;
+alter table client_addresses add column if not exists deleted_at timestamptz;
+alter table orders add column if not exists deleted_at timestamptz;
 do $$
 begin
   if exists (select 1 from pg_class where relname = 'clients' and relnamespace = 'public'::regnamespace and relrowsecurity) then

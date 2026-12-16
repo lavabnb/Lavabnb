@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, Check, FileText, Download, Copy, Pencil, X, Shirt, Sparkles } from "lucide-react";
 import * as F from "./fattureStore";
+import { printInvoice } from "./invoicePdf";
 import { usePulizie } from "../pulizie/pulizieStore";
 
 const euro = (n) => `€ ${Number(n).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -41,6 +42,84 @@ function Inp({ label, ...p }) {
   );
 }
 
+// Riduce il logo caricato (max 600×200) per non appesantire i dati
+function readLogo(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onerror = reject;
+    r.onload = () => {
+      const img = new Image();
+      img.onerror = reject;
+      img.onload = () => {
+        const k = Math.min(1, 600 / img.width, 200 / img.height);
+        const c = document.createElement("canvas");
+        c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL("image/png"));
+      };
+      img.src = r.result;
+    };
+    r.readAsDataURL(file);
+  });
+}
+
+// Stato di una fattura: pagata, scaduta, in scadenza, da pagare
+export function invoiceStatus(inv, company) {
+  if (inv.paidAt) return ["Pagata", "bg-emerald-50 text-emerald-700"];
+  const scad = F.scadenzaOf(inv, company);
+  const today = new Date().toISOString().slice(0, 10);
+  const days = Math.round((new Date(`${scad}T12:00:00`) - new Date(`${today}T12:00:00`)) / 864e5);
+  if (days < 0) return [`Scaduta da ${-days} gg`, "bg-rose-50 text-rose-700"];
+  if (days <= 10) return [`Scade tra ${days} gg`, "bg-amber-50 text-amber-800"];
+  return [`Scade il ${dmy(scad)}`, "bg-gray-100 text-gray-600"];
+}
+
+// Cronologia delle fatture: PDF, XML, pagata, inviata allo SdI, elimina e rifai
+export function InvoiceHistory({ invoices, onOpen, onRedo, compact }) {
+  const fs = F.useFatture();
+  const [msg, setMsg] = useState("");
+  const [ask, setAsk] = useState(null);
+  if (!invoices.length) return <p className="text-xs text-gray-500">Nessuna fattura ancora.</p>;
+  const del = async (inv) => {
+    const r = await F.deleteInvoice(inv.id);
+    setAsk(null);
+    if (!r.ok) return setMsg(r.error);
+    setMsg(r.freed ? `Fattura ${inv.numero} eliminata: il numero è di nuovo libero, la prossima fattura lo riprende.` : `Fattura ${inv.numero} eliminata. Resta nel cestino per 7 giorni.`);
+    if (onRedo) onRedo(inv);
+  };
+  return (
+    <div>
+      {msg && <div className="bg-blue-50 text-blue-900 text-xs rounded-lg px-3 py-2 mb-2">{msg}</div>}
+      {invoices.map((inv) => {
+        const [st, cls] = invoiceStatus(inv, fs.company);
+        return (
+          <div key={inv.id} className="border-t border-gray-100 first:border-0 py-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <button onClick={() => onOpen && onOpen(inv)} className="text-left min-w-0">
+                <div className="text-sm font-bold text-gray-900">N. {inv.numero} · {euro(inv.totale)}</div>
+                <div className="text-[11px] text-gray-500">{dmy(inv.data)}{!compact && inv.buyer ? ` · ${inv.buyer.denominazione}` : ""}</div>
+              </button>
+              <span className="flex gap-1 flex-wrap justify-end">
+                <span className={`text-[10px] font-semibold rounded-full px-2 py-0.5 ${cls}`}>{st}</span>
+                {inv.sdiSentAt && <span className="text-[10px] font-semibold rounded-full px-2 py-0.5 bg-blue-50 text-blue-700">SdI</span>}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5 mt-1.5">
+              <button onClick={() => printInvoice(inv, fs.company, { scadenza: F.scadenzaOf(inv, fs.company) })} className="text-[11px] font-semibold border border-gray-300 rounded-full px-2.5 py-1">PDF</button>
+              <button onClick={() => { try { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([F.fatturaPaXml({ ...inv, scadenza: F.scadenzaOf(inv, fs.company) })], { type: "application/xml" })); a.download = F.xmlFileName(inv); a.click(); } catch (e) { setMsg("Download non disponibile qui"); } }} className="text-[11px] font-semibold border border-gray-300 rounded-full px-2.5 py-1">XML</button>
+              <button onClick={() => F.setInvoicePaid(inv.id, !inv.paidAt)} className="text-[11px] font-semibold border border-gray-300 rounded-full px-2.5 py-1">{inv.paidAt ? "Segna da pagare" : "Segna pagata"}</button>
+              <button onClick={() => F.setInvoiceSdiSent(inv.id, !inv.sdiSentAt)} className="text-[11px] font-semibold border border-gray-300 rounded-full px-2.5 py-1">{inv.sdiSentAt ? "Non inviata" : "Inviata allo SdI"}</button>
+              {!inv.sdiSentAt && (ask === inv.id ? (
+                <span className="flex gap-1"><button onClick={() => del(inv)} className="text-[11px] font-bold bg-rose-600 text-white rounded-full px-2.5 py-1">Sì, elimina e rifai</button><button onClick={() => setAsk(null)} className="text-[11px] font-semibold border border-gray-300 rounded-full px-2.5 py-1">No</button></span>
+              ) : <button onClick={() => setAsk(inv.id)} className="text-[11px] font-semibold text-rose-600 px-1.5 py-1">Elimina</button>)}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function parseAddress(a = "") {
   const parts = a.split(",").map((x) => x.trim());
   return { indirizzo: parts[0] || "", comune: parts[1] || "" };
@@ -73,15 +152,11 @@ export default function InvoiceBuilder({ client, orders, onBack }) {
   const pickedC = selC ?? new Set(cleaningsP.map((c) => c.id));
   const toggle = (set, setter, id) => { const n = new Set(set); n.has(id) ? n.delete(id) : n.add(id); setter(n); };
 
-  const acc = client.account || {};
-  const pa = parseAddress(acc.deliveryAddress && !acc.billingAddress ? acc.deliveryAddress : acc.billingAddress);
-  const [buyer, setBuyer] = useState({
-    denominazione: acc.billingName || client.name,
-    partitaIva: (acc.billingVat || "").replace(/^IT/i, ""),
-    codiceFiscale: "",
-    indirizzo: pa.indirizzo, cap: "", comune: pa.comune, provincia: "",
-    codiceDestinatario: "", pec: "",
-  });
+  // Dati del cliente: quelli dell'ultima fattura (CAP, codice SdI…) o dal profilo
+  const [buyer, setBuyer] = useState(() => F.buyerOf(client));
+  const [buyerTouched, setBuyerTouched] = useState(false);
+  const editB = (v) => { setBuyerTouched(true); setBuyer(v); };
+  useEffect(() => { if (fs.loaded && !buyerTouched) setBuyer(F.buyerOf(client)); }, [fs.loaded, fs.invoices.length]);
   const [editBuyer, setEditBuyer] = useState(false);
   const [editCompany, setEditCompany] = useState(false);
   const [invoice, setInvoice] = useState(null);
@@ -115,6 +190,7 @@ export default function InvoiceBuilder({ client, orders, onBack }) {
           <div className="flex justify-between gap-3 mb-4">
             <div>
               <div className="font-bold text-sm text-gray-900">{invoice.seller.denominazione}</div>
+              <div className="text-[11px] text-gray-500">Scadenza pagamento: {dmy(F.scadenzaOf(invoice, fs.company))}</div>
               <div>{invoice.seller.indirizzo}{invoice.seller.cap ? `, ${invoice.seller.cap}` : ""} {invoice.seller.comune} {invoice.seller.provincia && `(${invoice.seller.provincia})`}</div>
               <div>P.IVA {invoice.seller.partitaIva || "—"} · C.F. {invoice.seller.codiceFiscale || "—"}</div>
             </div>
@@ -176,9 +252,10 @@ export default function InvoiceBuilder({ client, orders, onBack }) {
             </div>
           </div>
         )}
-        <button onClick={() => { try { window.print(); } catch { setMsg("Stampa non disponibile qui."); } }} className="w-full border border-gray-300 rounded-xl py-3 text-sm font-semibold mb-2 flex items-center justify-center gap-2">
-          <Download size={15} /> Copia di cortesia in PDF
+        <button onClick={() => { const r = printInvoice(invoice, fs.company, { scadenza: F.scadenzaOf(invoice, fs.company) }); if (!r.ok) setMsg(r.error); }} className="w-full border border-gray-300 rounded-xl py-3 text-sm font-semibold mb-2 flex items-center justify-center gap-2">
+          <Download size={15} /> PDF con il tuo logo (copia di cortesia)
         </button>
+        <button onClick={() => setInvoice(null)} className="w-full text-sm font-semibold text-gray-600 py-2">Torna alle fatture di {client.name}</button>
         {msg && <p className="text-xs text-gray-600 text-center">{msg}</p>}
         <p className="text-[11px] text-gray-500 mt-3">La fattura valida ai fini fiscali è il file XML inviato allo SdI (dal portale "Fatture e Corrispettivi" dell'Agenzia delle Entrate o dal tuo intermediario). Il PDF è solo una copia di cortesia per il cliente.</p>
       </div>
@@ -202,6 +279,21 @@ export default function InvoiceBuilder({ client, orders, onBack }) {
           <Inp label="Prov." value={c.provincia} onChange={set("provincia")} placeholder="VE" />
         </div>
         <Inp label="IBAN per i pagamenti" value={c.iban} onChange={set("iban")} />
+        <Inp label="Giorni per pagare (scadenza)" type="number" min="0" value={c.giorniPagamento ?? 30} onChange={(e) => F.setCompany({ giorniPagamento: Math.max(0, Number(e.target.value) || 0) })} />
+        <label className="flex items-center justify-between gap-3 mb-3 text-sm">
+          <span><b className="text-xs text-gray-700">Promemoria automatico</b><br /><span className="text-xs text-gray-500">10 giorni prima della scadenza il cliente riceve un avviso nell'app</span></span>
+          <input type="checkbox" checked={c.promemoria !== false} onChange={(e) => F.setCompany({ promemoria: e.target.checked })} className="w-5 h-5" />
+        </label>
+        <div className="mb-3">
+          <span className="block text-xs font-bold text-gray-700 mb-1">Logo sulla fattura</span>
+          <div className="flex items-center gap-3 border border-gray-200 rounded-xl p-3">
+            <img src={c.logo || "/logo.png"} alt="Logo" className="h-10 max-w-[140px] object-contain" />
+            <label className="text-xs font-semibold border border-gray-300 rounded-lg px-3 py-1.5 cursor-pointer">Carica il tuo logo
+              <input type="file" accept="image/*" className="hidden" onChange={async (e) => { const f = e.target.files && e.target.files[0]; if (!f) return; try { F.setCompany({ logo: await readLogo(f) }); } catch (er) { /* immagine non valida */ } }} />
+            </label>
+            {c.logo && <button onClick={() => F.setCompany({ logo: "" })} className="text-xs text-gray-500">Usa LavaBNB</button>}
+          </div>
+        </div>
         <Inp label={`Numero della prossima fattura del ${new Date().getFullYear()}`} type="number" min="1" value={fs.nextNumber} onChange={(e) => F.setNextNumber(e.target.value)} />
         <p className="text-[11px] text-gray-600 -mt-1 mb-2.5">Deve continuare la numerazione che usi già: se la tua ultima fattura di quest'anno è la 23, scrivi 24.</p>
         <label className="block mb-2.5">
@@ -222,6 +314,15 @@ export default function InvoiceBuilder({ client, orders, onBack }) {
   return (
     <div className="px-6 pt-5 pb-8">
       <Head title="Nuova fattura" subtitle={client.name} onBack={onBack} />
+      {(() => {
+        const mine = fs.invoices.filter((i) => String(i.clientId) === String(client.id));
+        return mine.length > 0 && (
+          <details className="border border-gray-200 rounded-2xl px-4 py-2 mb-4" open={mine.length <= 3}>
+            <summary className="text-sm font-bold text-gray-900 cursor-pointer py-1">Fatture già create · {mine.length}</summary>
+            <InvoiceHistory invoices={mine} compact onOpen={(inv) => setInvoice(inv)} onRedo={() => { setSelO(null); setSelC(null); }} />
+          </details>
+        );
+      })()}
 
       <div className="flex gap-2 mb-4 overflow-x-auto no-scrollbar">
         {periods.map(([k, l]) => (
@@ -282,15 +383,15 @@ export default function InvoiceBuilder({ client, orders, onBack }) {
         {editBuyer && (
           <div className="mt-3">
             {[["denominazione", "Ragione sociale"], ["partitaIva", "Partita IVA"], ["codiceFiscale", "Codice fiscale (se privato)"], ["indirizzo", "Indirizzo"]].map(([k, l]) => (
-              <Inp key={k} label={l} value={buyer[k]} onChange={(e) => setBuyer({ ...buyer, [k]: e.target.value })} />
+              <Inp key={k} label={l} value={buyer[k]} onChange={(e) => editB({ ...buyer, [k]: e.target.value })} />
             ))}
             <div className="grid grid-cols-3 gap-2">
-              <Inp label="CAP" value={buyer.cap} onChange={(e) => setBuyer({ ...buyer, cap: e.target.value })} />
-              <Inp label="Comune" value={buyer.comune} onChange={(e) => setBuyer({ ...buyer, comune: e.target.value })} />
-              <Inp label="Prov." value={buyer.provincia} onChange={(e) => setBuyer({ ...buyer, provincia: e.target.value.toUpperCase().slice(0, 2) })} />
+              <Inp label="CAP" value={buyer.cap} onChange={(e) => editB({ ...buyer, cap: e.target.value })} />
+              <Inp label="Comune" value={buyer.comune} onChange={(e) => editB({ ...buyer, comune: e.target.value })} />
+              <Inp label="Prov." value={buyer.provincia} onChange={(e) => editB({ ...buyer, provincia: e.target.value.toUpperCase().slice(0, 2) })} />
             </div>
-            <Inp label="Codice destinatario SdI (7 caratteri)" value={buyer.codiceDestinatario} onChange={(e) => setBuyer({ ...buyer, codiceDestinatario: e.target.value.toUpperCase().slice(0, 7) })} />
-            <Inp label="Oppure PEC" value={buyer.pec} onChange={(e) => setBuyer({ ...buyer, pec: e.target.value })} />
+            <Inp label="Codice destinatario SdI (7 caratteri)" value={buyer.codiceDestinatario} onChange={(e) => editB({ ...buyer, codiceDestinatario: e.target.value.toUpperCase().slice(0, 7) })} />
+            <Inp label="Oppure PEC" value={buyer.pec} onChange={(e) => editB({ ...buyer, pec: e.target.value })} />
           </div>
         )}
       </div>

@@ -320,7 +320,24 @@ export async function fetchAll() {
 
   const isStaff = (staffRes.data || []).length > 0;
 
-  return { catalog, clients, orders, notifications, returns, addresses, isStaff };
+  // Cestino: clienti, strutture e ordini eliminati restano 7 giorni e si possono ripristinare
+  const delAt = {};
+  (clientsRes.data || []).forEach((c) => { if (c.deleted_at) delAt[c.id] = c.deleted_at; });
+  (addressesRes.data || []).forEach((a) => { if (a.deleted_at) delAt[`a${a.id}`] = a.deleted_at; });
+  const rawOrders = ordersRes.data || [];
+  const orderDel = Object.fromEntries(rawOrders.filter((o) => o.deleted_at).map((o) => [o.id, o.deleted_at]));
+  const live = {
+    clients: clients.filter((c) => !delAt[c.id]),
+    addresses: addresses.filter((a) => !delAt[`a${a.id}`]),
+    orders: orders.filter((o) => !orderDel[o.id] && !delAt[o.clientId]),
+  };
+  const trash = {
+    clients: clients.filter((c) => delAt[c.id]).map((c) => ({ ...c, deletedAt: delAt[c.id] })),
+    addresses: addresses.filter((a) => delAt[`a${a.id}`]).map((a) => ({ ...a, deletedAt: delAt[`a${a.id}`] })),
+    orders: orders.filter((o) => orderDel[o.id]).map((o) => ({ ...o, deletedAt: orderDel[o.id] })),
+  };
+
+  return { catalog, ...live, notifications, returns, isStaff, trash };
 }
 
 // ---------------- Clienti / listino ----------------
@@ -709,6 +726,12 @@ export async function markDelivered(orderId) {
 export async function deleteOrder(orderId) {
   try {
     const clientId = await getOrderClientId(orderId);
+    const soft = await softDelete("orders", orderId);
+    if (soft.ok) {
+      if (clientId) await addNotification(clientId, `Il tuo ordine #${orderId} è stato annullato dalla lavanderia.`);
+      return soft;
+    }
+    if (soft.error) return { ok: false, error: "Non ho potuto eliminare l'ordine: " + soft.error };
 
     const { error: err1 } = await neon.from("returns").delete().eq("order_id", orderId);
     if (err1) {
@@ -854,7 +877,22 @@ export async function updateCatalogItemWeight(itemId, weightKg) {
 
 // ---------------- Clienti (eliminazione) ----------------
 
+// Nel cestino (7 giorni). Se il database non è aggiornato, si cancella come prima.
+async function softDelete(table, id) {
+  const { error } = await neon.from(table).update({ deleted_at: new Date().toISOString() }).eq("id", id);
+  if (!error) return { ok: true, soft: true };
+  if (/deleted_at|schema cache/i.test(error.message || "")) return { ok: false, missing: true };
+  return { ok: false, error: error.message };
+}
+export async function restoreItem(table, id) {
+  const { error } = await neon.from(table).update({ deleted_at: null }).eq("id", id);
+  if (error) return { ok: false, error: "Non ho potuto ripristinare: " + error.message };
+  return { ok: true };
+}
 export async function deleteClient(clientId) {
+  const soft = await softDelete("clients", clientId);
+  if (soft.ok) return soft;
+  if (soft.error) return { ok: false, error: "Non ho potuto eliminare il cliente: " + soft.error };
   try {
     const { error } = await neon.from("clients").delete().eq("id", clientId);
     if (error) return { ok: false, error: "Non ho potuto eliminare il cliente: " + error.message };
@@ -922,6 +960,9 @@ export async function updateAddress(addressId, fields) {
 }
 
 export async function deleteAddress(addressId) {
+  const soft = await softDelete("client_addresses", addressId);
+  if (soft.ok) return soft;
+  if (soft.error) return { ok: false, error: "Non ho potuto eliminare l'appartamento: " + soft.error };
   try {
     const { error } = await neon.from("client_addresses").delete().eq("id", addressId);
     if (error) return { ok: false, error: "Non ho potuto eliminare l'appartamento: " + error.message };

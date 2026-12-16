@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import * as P from "./pulizieStore";
 import { logChange } from "../crm/audit";
+import { Coach } from "../help/Onboarding";
 import { qrSvg } from "./qr";
 
 // ---------- helper ----------
@@ -325,6 +326,35 @@ function KitPanel({ apt, byName, admin, onCreateOrder }) {
       )}
       <button onClick={() => setInv(true)} className="w-full mt-3 border border-gray-300 rounded-xl py-2 text-sm font-semibold text-gray-800">Fai inventario pezzo per pezzo</button>
       {inv && <InventorySheet apt={apt} byName={byName} onClose={() => setInv(false)} />}
+    </div>
+  );
+}
+// Promemoria per l'addetta scritti dall'host: compaiono nella checklist di ogni pulizia di questo appartamento
+const TASK_IDEAS = ["Lasciare 2 capsule caffè per ospite", "Controllare la lavastoviglie vuota", "Chiudere le finestre e abbassare le tapparelle", "Rimettere le chiavi nella cassetta", "Foto del bagno finito nel gruppo"];
+function HostTasksEditor({ apt }) {
+  const tasks = (apt.info && apt.info.tasks) || [];
+  const [txt, setTxt] = useState("");
+  const save = (list) => P.updateApartment(apt.id, { info: { ...(apt.info || {}), tasks: list } });
+  const add = (t) => { const v = String(t || "").trim(); if (!v || tasks.includes(v)) return; save([...tasks, v]); setTxt(""); };
+  return (
+    <div className="border border-gray-200 rounded-2xl p-4 mb-4" data-tour="tasks">
+      <div className="text-sm font-bold text-gray-900">Promemoria per l'addetta</div>
+      <p className="text-xs text-gray-500 mb-2">Cose da non dimenticare in questo appartamento: l'addetta le spunta prima di chiudere la pulizia.</p>
+      {tasks.map((t, i) => (
+        <div key={i} className="flex items-center justify-between gap-2 py-1.5 border-t border-gray-100 first:border-0">
+          <span className="text-sm text-gray-800">{t}</span>
+          <button onClick={() => save(tasks.filter((_, k) => k !== i))} className="w-7 h-7 rounded-full border border-gray-200 flex items-center justify-center shrink-0" aria-label={`Togli ${t}`}><X size={13} /></button>
+        </div>
+      ))}
+      <div className="flex gap-2 mt-2">
+        <input value={txt} onChange={(e) => setTxt(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add(txt)} placeholder="Es. lasciare 2 capsule caffè" className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm" aria-label="Nuovo promemoria" />
+        <button onClick={() => add(txt)} className="bg-gray-900 text-white rounded-lg px-3 text-sm font-bold">Aggiungi</button>
+      </div>
+      <div className="flex flex-wrap gap-1.5 mt-2">
+        {TASK_IDEAS.filter((t) => !tasks.includes(t)).slice(0, 4).map((t) => (
+          <button key={t} onClick={() => add(t)} className="text-[11px] border border-dashed border-gray-300 rounded-full px-2.5 py-1 text-gray-600">+ {t}</button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -715,7 +745,7 @@ function DeleteCleaner({ cleaner, onDone }) {
         <li>Le pulizie già fatte restano, con il suo nome scritto.</li>
         <li>Valutazioni{reviews ? ` (${reviews})` : ""}, ore extra e buste paga restano salvate.</li>
       </ul>
-      <p className="text-[11px] text-rose-800 mt-2">Si può ripristinare dal CRM (Registro modifiche o Addette → Eliminate).</p>
+      <p className="text-[11px] text-rose-800 mt-2">Resta nel Cestino del CRM per 7 giorni: da lì si può ripristinare.</p>
       <div className="flex gap-2 mt-3">
         <button onClick={() => setAsk(false)} className="flex-1 border border-gray-300 bg-white rounded-xl py-2.5 text-sm font-semibold">Annulla</button>
         <button onClick={() => { const snap = P.deleteCleaner(cleaner.id); logChange({ who: "Lavanderia (app)", entity: "addetta", entityId: cleaner.id, label: `Addetta eliminata: ${cleaner.name}`, op: "cleaner.delete", before: snap ? { ...snap, cleaner: undefined, name: cleaner.name } : null }); onDone(); }} className="flex-1 bg-rose-600 text-white rounded-xl py-2.5 text-sm font-bold">Elimina</button>
@@ -727,6 +757,32 @@ function SqlV3Banner() {
   const s = P.usePulizie();
   if (!s.needsSqlV3 || s.demo) return null;
   return <div className="border border-amber-300 bg-amber-50 rounded-2xl p-3 mb-3 text-xs text-amber-900">Ore a forfait, posizione GPS, letti, kit e resoconti si attivano dopo aver rieseguito su Neon il file aggiornato <b>sql/pulizie-guida-fatture.sql</b> (poi Data API → Refresh schema cache).</div>;
+}
+// Come si assegnano le nuove pulizie (con una sola addetta si assegna sempre a lei)
+export function AssignModeCard() {
+  const s = P.usePulizie();
+  const mode = P.assignModeOf(s);
+  const n = s.cleaners.filter((c) => !c.ownerClientId).length;
+  const opts = [
+    ["auto", "Automatica", "La preferita dell'appartamento; se è già impegnata, la più libera quel giorno."],
+    ["preferita", "Solo la preferita", "Va alla preferita dell'appartamento; se non c'è o è impegnata, scegli tu."],
+    ["manuale", "Scelgo io", "Ogni nuova pulizia arriva da assegnare e ti avvisa."],
+  ];
+  return (
+    <div className="border border-gray-200 rounded-2xl p-4 mb-3">
+      <div className="text-sm font-bold text-gray-900">Chi fa le nuove pulizie</div>
+      <p className="text-xs text-gray-500 mb-2">{n <= 1 ? "Hai una sola addetta: le nuove pulizie vanno sempre a lei." : `Hai ${n} addette: scegli come assegnare le nuove pulizie.`}</p>
+      <div className="space-y-1.5">
+        {opts.map(([k, t, d]) => (
+          <button key={k} onClick={() => P.setSetting("assignMode", k)} disabled={n <= 1} className={`w-full text-left border rounded-xl px-3 py-2 ${mode === k ? "border-gray-900 bg-gray-50" : "border-gray-200"} disabled:opacity-50`}>
+            <span className="text-sm font-semibold text-gray-900">{mode === k ? "● " : "○ "}{t}</span>
+            <span className="block text-[11px] text-gray-500">{d}</span>
+          </button>
+        ))}
+      </div>
+      <p className="text-[11px] text-gray-500 mt-2">L'addetta preferita si imposta in ogni appartamento (Appartamenti → Chi fa le pulizie).</p>
+    </div>
+  );
 }
 // Kit di biancheria del cliente (lavanderia): quanti kit tenere in casa e cosa serve per ogni letto e per ogni ospite
 const KIT_GROUPS = [
@@ -1041,7 +1097,7 @@ export function PulizieAdminScreen({ clients, onCreateOrder }) {
       <Header title="Pulizie" subtitle={`${activeClients.length} clienti · ${serviceApts.length} appartamenti con servizio attivo`} />
       <SaveBanner />
       <SqlV3Banner />
-      <NewsList to="admin" kinds={["conferma", "prenotazione", "info", "fatta", "kit"]} onOpen={openRef} />
+      <NewsList to="admin" kinds={["conferma", "prenotazione", "info", "fatta", "kit", "calendario"]} onOpen={openRef} />
       {(toAssign.length > 0 || toPay.length > 0) && (
         <div className="space-y-2 mb-4">
           {toAssign.length > 0 && (
@@ -1181,13 +1237,7 @@ export function PulizieAdminScreen({ clients, onCreateOrder }) {
 
       {tab === "impostazioni" && (
         <>
-          <div className="border border-gray-200 rounded-2xl p-4 mb-3 flex items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-bold text-gray-900">Assegnazione automatica</div>
-              <p className="text-xs text-gray-500">Prima l'addetta preferita dell'appartamento; se è già impegnata a quell'ora, l'addetta libera con meno pulizie quel giorno.</p>
-            </div>
-            <Toggle on={s.settings.autoAssign} onChange={(v) => P.setSetting("autoAssign", v)} />
-          </div>
+          <AssignModeCard />
           <div className="border border-gray-200 rounded-2xl p-4 mb-3">
             <div className="text-sm font-bold text-gray-900">Gruppo WhatsApp Segnalazioni</div>
             <p className="text-xs text-gray-500 mb-2">Link d'invito del gruppo (WhatsApp → gruppo → Invita tramite link). Le addette lo aprono dopo una segnalazione per mandare le foto.</p>
@@ -1434,9 +1484,14 @@ export function PulizieHostScreen({ client }) {
     <div className="px-6 pt-5 pb-8 relative">
       <Header title="Pulizie" subtitle={hostMode ? "Le gestisci tu con le tue addette" : "Gestite dalla lavanderia"} />
       <SaveBanner />
-      <NewsList to={`client:${client.id}`} kinds={["conferma", "prenotazione", "info", "segnalazione"]} onOpen={(ref) => { const [k, id] = String(ref).split(":"); if (k === "cleaning" && s.cleanings.some((c) => c.id === id)) setDetailId(id); }} />
+      <NewsList to={`client:${client.id}`} kinds={["conferma", "prenotazione", "info", "segnalazione", "calendario"]} onOpen={(ref) => { const [k, id] = String(ref).split(":"); if (k === "cleaning" && s.cleanings.some((c) => c.id === id)) setDetailId(id); }} />
       <BedsPrompt apts={myApts} />
-      <Tabs items={[{ key: "calendario", label: "Calendario" }, ...(hostMode ? [{ key: "addette", label: "Addette" }] : []), { key: "impostazioni", label: "Impostazioni" }]} active={tab} onChange={setTab} />
+      <div data-tour="pulizie-tabs"><Tabs items={[{ key: "calendario", label: "Calendario" }, ...(hostMode ? [{ key: "addette", label: "Addette" }] : []), { key: "impostazioni", label: "Impostazioni" }]} active={tab} onChange={setTab} /></div>
+      <Coach id="pulizie" steps={[
+        { target: "pulizie-tabs", title: "Le tue pulizie", text: "In Calendario vedi ogni pulizia con data, ospiti in arrivo e chi la fa. Toccala per i dettagli." },
+        { target: "pulizie-tabs", title: "Collega il calendario", text: "Apri Impostazioni e scegli l'appartamento: incolla il link del calendario (Airbnb, Booking o channel manager). Da lì le pulizie si creano da sole." },
+        hostMode && { target: "pulizie-tabs", title: "Le tue addette", text: "In Addette aggiungi chi pulisce per te: riceveranno i turni nella loro app." },
+      ]} />
       {tab === "addette" && hostMode && <HostCleaners client={client} />}
 
       {tab === "calendario" && (
@@ -1635,7 +1690,7 @@ function WhoCleans({ apt, admin }) {
   );
 }
 
-function ApartmentSettings({ apt, cleaners, onBack, admin, clientName, onCreateOrder }) {
+export function ApartmentSettings({ apt, cleaners, onBack, admin, clientName, onCreateOrder }) {
   const [newLink, setNewLink] = useState("");
   const [syncMsg, setSyncMsg] = useState("");
   const doSync = async () => {
@@ -1692,9 +1747,15 @@ function ApartmentSettings({ apt, cleaners, onBack, admin, clientName, onCreateO
           <p className="text-[11px] text-gray-500">{P.flatMin(apt) != null ? `Ogni pulizia vale ${P.hm(P.flatMin(apt))} per l'addetta (e per chi aiuta), più il tempo extra che segnala lei con il motivo.` : "Senza forfait le ore delle pulizie restano a zero: impostalo."}</p>
         </div>
       )}
-      <BedsEditor apt={apt} />
+      <div data-tour="letti"><BedsEditor apt={apt} /></div>
+      <HostTasksEditor apt={apt} />
       <KitPanel apt={apt} byName={admin ? "Lavanderia" : clientName || "Host"} admin={admin} onCreateOrder={onCreateOrder} />
-      <div className="border border-gray-200 rounded-2xl p-4 mb-4">
+      {!admin && <Coach id="struttura-pulizie" steps={[
+        { target: "calendari", title: "1. Collega il calendario", text: "Incolla qui il link iCal del tuo calendario (Airbnb → Calendario → Esporta, oppure il link del channel manager). Ogni check-out crea una pulizia." },
+        { target: "letti", title: "2. Quanti letti ci sono?", text: "Con i letti l'app sa quali preparare in base agli ospiti e quanta biancheria serve." },
+        { target: "tasks", title: "3. Promemoria per l'addetta", text: "Scrivi le cose da non dimenticare: l'addetta le spunta a ogni pulizia." },
+      ]} />}
+      <div className="border border-gray-200 rounded-2xl p-4 mb-4" data-tour="calendari">
         <div className="text-sm font-bold text-gray-900 mb-1">Calendari delle prenotazioni</div>
         <p className="text-xs text-gray-500 mb-3">Se usi un channel manager basta il suo link di esportazione iCal: contiene tutte le prenotazioni, anche quelle dirette. Altrimenti aggiungi un link per ogni portale. Ogni check-out crea una pulizia, senza doppioni.</p>
         {apt.icalLinks.some(P.isChannelManager) && (
@@ -2063,7 +2124,7 @@ export function GuidaHostScreen({ client, admin }) {
           <span className="text-[11px] font-semibold bg-white/15 rounded-full px-2 py-0.5">{done}/5 completate</span>
         </div>
         <div className="h-1.5 bg-white/15 rounded-full overflow-hidden mb-3"><div className="h-full bg-emerald-400" style={{ width: `${(done / 5) * 100}%` }} /></div>
-        <div className="flex gap-2">
+        <div className="flex gap-2" data-tour="guida-qr">
           <button onClick={() => openGuest(aptId)} className="flex-1 bg-white text-gray-900 rounded-xl py-2.5 text-sm font-semibold flex items-center justify-center gap-2"><ExternalLink size={15} /> Vedi come ospite</button>
           <button onClick={() => setPage("qr")} className="flex-1 bg-white/15 rounded-xl py-2.5 text-sm font-semibold flex items-center justify-center gap-2"><QrCode size={15} /> QR code</button>
         </div>
@@ -2095,8 +2156,12 @@ export function GuidaHostScreen({ client, admin }) {
         </button>
       )}
 
+      {!admin && <Coach id="guida" steps={[
+        { target: "guida-contenuti", title: "Riempi la guida", text: "Tocca ogni voce (benvenuto, accesso, Wi-Fi, consigli…) e scrivi quello che serve agli ospiti. Le cose riservate si sbloccano con un PIN." },
+        { target: "guida-qr", title: "Dalla agli ospiti", text: "Con Vedi come ospite controlli il risultato. Il QR code lo stampi e lo lasci in casa, oppure mandi il link prima dell'arrivo." },
+      ]} />}
       <div className="text-xs font-bold text-gray-500 mb-2">Contenuti della guida</div>
-      <div className="border border-gray-200 rounded-2xl mb-5 overflow-hidden">
+      <div className="border border-gray-200 rounded-2xl mb-5 overflow-hidden" data-tour="guida-contenuti">
         {GUIDE_GROUPS.map((gr) => (
           <GroupRow key={gr.key} icon={gr.icon} title={gr.title} summary={summaryOf(gr.key, g)}
             count={gr.key === "benvenuto" ? null : g[gr.key].length} onClick={() => setPage(gr.key)} />
@@ -2366,8 +2431,10 @@ export function AddettaView({ cleanerId, onLogout, accountBox, onHelp }) {
   const myHelp = open && (open.helpers || []).find((h) => h.cleanerId === cleanerId);
   if (open) {
     const a = apt(open.apartmentId);
-    const done = s.checklist.filter((_, i) => (open.checklist || {})[i]).length;
-    const all = done === s.checklist.length;
+    // Checklist: voci di base + promemoria scritti dall'host per questo appartamento
+    const items = P.checklistFor(s, a);
+    const done = items.filter((it) => (open.checklist || {})[it.key]).length;
+    const all = done === items.length;
     content = (
       <div className="px-6 pt-5 pb-8">
         <Header title={a.name} subtitle={`${dayLabel(open.date)} · ${a.cleaningFrom}–${a.cleaningTo}${open.guests ? ` · ${open.guests} ospiti` : ""}`} onBack={() => setOpenId(null)} />
@@ -2387,7 +2454,12 @@ export function AddettaView({ cleanerId, onLogout, accountBox, onHelp }) {
             <p className="text-xs text-blue-900 mt-1">Conta pezzo per pezzo la biancheria pulita in casa (pulsante in fondo). La lavanderia prepara quello che manca e lo consegna al prossimo check-out.</p>
           </div>
         )}
-        <button onClick={() => setIssueOpen(true)} className="w-full border-2 border-rose-300 bg-rose-50 text-rose-800 rounded-2xl py-3 mb-3 text-sm font-bold flex items-center justify-center gap-2"><AlertTriangle size={16} /> Segnala danno o problema (con foto)</button>
+        <button data-tour="segnala" onClick={() => setIssueOpen(true)} className="w-full border-2 border-rose-300 bg-rose-50 text-rose-800 rounded-2xl py-3 mb-3 text-sm font-bold flex items-center justify-center gap-2"><AlertTriangle size={16} /> Segnala danno o problema (con foto)</button>
+        <Coach id="pulizia-addetta" steps={[
+          { target: "segnala", title: "Qualcosa non va?", text: "Danni, cose rotte o mancanti: premi qui e manda la foto. Avvisa subito host e lavanderia." },
+          { target: "checklist", title: "La checklist", text: "Spunta le voci mentre lavori: ci sono anche i promemoria scritti dall'host per questo appartamento." },
+          { target: "fine", title: "Alla fine", text: "Quando hai spuntato tutto, premi qui: indichi i letti preparati e, se serve, il tempo in più con il motivo." },
+        ]} />
         <NextStayBox c={open} />
         <NotesBox c={open} readOnly />
         <IssuesBox c={open} />
@@ -2397,14 +2469,15 @@ export function AddettaView({ cleanerId, onLogout, accountBox, onHelp }) {
           <div className="text-xs text-gray-700 bg-gray-50 rounded-xl px-3 py-2 mb-3 flex items-center gap-2"><Clock size={13} /> Tempo previsto: {P.hm(P.flatMin(a))} a forfait</div>
         )}
         <ReportBox c={open} apt={a} />
-        <div className="border border-gray-200 rounded-2xl p-4 mb-4">
-          <div className="text-sm font-bold text-gray-900 mb-2">Checklist · {done}/{s.checklist.length}</div>
-          {s.checklist.map((item, i) => {
-            const on = !!(open.checklist || {})[i];
+        <div className="border border-gray-200 rounded-2xl p-4 mb-4" data-tour="checklist">
+          <div className="text-sm font-bold text-gray-900 mb-2">Checklist · {done}/{items.length}</div>
+          {items.map((it) => {
+            const on = !!(open.checklist || {})[it.key];
             return (
-              <button key={i} onClick={() => open.status !== "fatta" && P.toggleChecklist(open.id, i)} className="w-full flex items-center gap-3 py-2 text-left">
-                <span className={`w-5 h-5 rounded-md border flex items-center justify-center ${on ? "bg-gray-900 border-gray-900" : "border-gray-300"}`}>{on && <Check size={13} className="text-white" />}</span>
-                <span className={`text-sm ${on ? "text-gray-400 line-through" : "text-gray-800"}`}>{item}</span>
+              <button key={it.key} onClick={() => open.status !== "fatta" && P.toggleChecklist(open.id, it.key)} className="w-full flex items-center gap-3 py-2 text-left">
+                <span className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${on ? "bg-gray-900 border-gray-900" : it.host ? "border-pink-400" : "border-gray-300"}`}>{on && <Check size={13} className="text-white" />}</span>
+                <span className={`text-sm flex-1 ${on ? "text-gray-400 line-through" : "text-gray-800"}`}>{it.text}</span>
+                {it.host && <span className="text-[10px] font-semibold rounded-full px-2 py-0.5 shrink-0" style={{ background: "#FFE3EC", color: "#be185d" }}>dall'host</span>}
               </button>
             );
           })}
@@ -2414,10 +2487,11 @@ export function AddettaView({ cleanerId, onLogout, accountBox, onHelp }) {
           const ready = all && !invTodo;
           return (
             <button
+              data-tour="fine"
               onClick={() => ready && setFinishing(true)}
               className={`w-full rounded-xl py-3.5 font-bold mb-4 ${ready ? "bg-gray-900 text-white" : "bg-gray-200 text-gray-400"}`}
             >
-              {!all ? `Completa la checklist (${done}/${s.checklist.length})` : invTodo ? "Prima fai l'inventario (qui sotto)" : "Segna come fatta"}
+              {!all ? `Completa la checklist (${done}/${items.length})` : invTodo ? "Prima fai l'inventario (qui sotto)" : "Segna come fatta"}
             </button>
           );
         })()}
@@ -2431,7 +2505,7 @@ export function AddettaView({ cleanerId, onLogout, accountBox, onHelp }) {
         <div className="flex items-center justify-between mb-1">
           <h2 className="text-2xl font-bold text-gray-900">Ciao, {me.name.split(" ")[0]}!</h2>
           <div className="flex items-center gap-3">
-            {onHelp && <button onClick={onHelp} aria-label="Aiuto" className="w-9 h-9 rounded-full border border-gray-200 flex items-center justify-center text-sm font-bold text-gray-600">?</button>}
+            {onHelp && <button onClick={onHelp} aria-label="Aiuto" data-tour="aiuto-addetta" className="w-9 h-9 rounded-full border border-gray-200 flex items-center justify-center text-sm font-bold text-gray-600">?</button>}
             <button onClick={() => setTab("notifiche")} className="relative w-9 h-9 rounded-full border border-gray-200 flex items-center justify-center" aria-label="Notifiche">
               <Bell size={17} />
               {allUnread.length > 0 && <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">{allUnread.length}</span>}
@@ -2442,7 +2516,11 @@ export function AddettaView({ cleanerId, onLogout, accountBox, onHelp }) {
         <p className="text-gray-500 text-sm mb-4">I tuoi turni di pulizia</p>
         <SaveBanner />
         {news(KINDS.turni)}
-        <TurniCalendar cleanings={mine} apt={apt} onOpen={setOpenId} meId={cleanerId} cleanerName={cleanerName} />
+        <div data-tour="turni"><TurniCalendar cleanings={mine} apt={apt} onOpen={setOpenId} meId={cleanerId} cleanerName={cleanerName} /></div>
+        <Coach id="turni" steps={[
+          { target: "turni", title: "I tuoi turni", text: "Qui ci sono le tue pulizie giorno per giorno. Tocca una pulizia per vedere indirizzo, ospiti e cosa fare." },
+          onHelp && { target: "aiuto-addetta", title: "Serve aiuto?", text: "Tocca ? per rivedere la guida o leggere le domande frequenti." },
+        ]} />
       </div>
     );
   } else if (tab === "voti") {

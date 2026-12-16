@@ -3,7 +3,8 @@
 // Per cliente (host) e addetta. Si vede una volta per ogni account e interfaccia:
 // il "già visto" è salvato nel database (pz_onboarding) e, come riserva, sul telefono.
 // =====================================================================
-import React, { useEffect, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { neon } from "../neonClient";
 
 const PINK = "#FF5F8D";
@@ -33,6 +34,19 @@ async function markSeen(uid, kind) {
     await neon.from("pz_onboarding").upsert([{ user_id: String(uid), seen }], { onConflict: "user_id" });
   } catch (e) { /* non blocca l'app */ }
 }
+
+// Fa rivedere tutti i suggerimenti dentro le schermate
+async function resetCoach(uid) {
+  Object.keys(memory).forEach((k) => { if (k.includes(".coach-")) delete memory[k]; });
+  try { Object.keys(localStorage).forEach((k) => { if (k.startsWith(`lavabnb.tutorial.${uid || "anon"}.coach-`)) localStorage.removeItem(k); }); } catch (e) { /* */ }
+  if (!hasDb() || !uid) return;
+  try {
+    const { data } = await neon.from("pz_onboarding").select("seen").limit(1);
+    const seen = Object.fromEntries(Object.entries((data && data[0] && data[0].seen) || {}).filter(([k]) => !k.startsWith("coach-")));
+    await neon.from("pz_onboarding").upsert([{ user_id: String(uid), seen }], { onConflict: "user_id" });
+  } catch (e) { /* */ }
+}
+const Ctx = createContext(null);
 
 // Mostra il tutorial la prima volta che questo account entra in questa interfaccia
 export function useOnboarding(uid, kind, enabled = true) {
@@ -257,7 +271,7 @@ function faqFor(kind, sections = {}) {
   return f;
 }
 
-export function HelpSheet({ kind, sections, onTutorial, onContact, onClose }) {
+export function HelpSheet({ kind, sections, onTutorial, onCoach, onContact, onClose }) {
   const [open, setOpen] = useState(0);
   const faq = faqFor(kind, sections);
   return (
@@ -273,6 +287,7 @@ export function HelpSheet({ kind, sections, onTutorial, onContact, onClose }) {
           <span className="flex-1"><span className="block text-sm font-bold text-gray-900">Rivedi il tutorial</span><span className="block text-xs text-gray-600">Come funziona l'app in pochi passi</span></span>
           <span className="text-lg font-bold" style={{ color: PINK }}>›</span>
         </button>
+        {onCoach && <button onClick={onCoach} className="w-full text-left text-sm font-semibold text-gray-700 border border-gray-200 rounded-2xl px-4 py-3 -mt-2 mb-5">Mostrami di nuovo i suggerimenti nelle schermate</button>}
         <div className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-2">Domande frequenti</div>
         <div className="border border-gray-200 rounded-2xl overflow-hidden">
           {faq.map(([q, a], k) => (
@@ -301,18 +316,120 @@ export function HelpButton({ onClick }) {
 }
 
 // Interfaccia con tutorial e aiuto (avvolge la schermata del cliente o dell'addetta)
-export function WithOnboarding({ uid, kind, sections, name, onContact, children }) {
-  const tut = useOnboarding(uid, kind);
+export function WithOnboarding({ uid, kind, sections, name, onContact, children, off }) {
+  const tut = useOnboarding(uid, kind, !off);
   const [help, setHelp] = useState(false);
+  const [coachKey, setCoachKey] = useState(0);
+  const rootRef = useRef(null);
   return (
-    <div className="relative flex flex-col h-full">
-      {children({ openHelp: () => setHelp(true) })}
-      {help && !tut.show && (
-        <HelpSheet kind={kind} sections={sections} onClose={() => setHelp(false)}
-          onTutorial={() => { setHelp(false); tut.open(); }}
-          onContact={onContact ? () => { setHelp(false); onContact(); } : null} />
-      )}
-      {tut.show && <Tutorial kind={kind} sections={sections} name={name} onClose={tut.close} />}
+    <Ctx.Provider value={off ? null : { uid, root: rootRef, blocked: tut.show || help, coachKey }}>
+      <div ref={rootRef} className="relative flex flex-col h-full" data-coach-root>
+        {children({ openHelp: () => setHelp(true) })}
+        {help && !tut.show && (
+          <HelpSheet kind={kind} sections={sections} onClose={() => setHelp(false)}
+            onTutorial={() => { setHelp(false); tut.open(); }}
+            onCoach={async () => { await resetCoach(uid); setHelp(false); setCoachKey((k) => k + 1); }}
+            onContact={onContact ? () => { setHelp(false); onContact(); } : null} />
+        )}
+        {tut.show && <Tutorial kind={kind} sections={sections} name={name} onClose={tut.close} />}
+      </div>
+    </Ctx.Provider>
+  );
+}
+
+// ---------------------------------------------------------------------
+// Suggerimenti dentro le schermate: evidenziano un punto e spiegano cosa fare.
+// Si vedono la prima volta che si entra nella schermata (per ogni account).
+// Ogni passo: { target: valore di data-tour, title, text }
+// ---------------------------------------------------------------------
+export function Coach({ id, steps }) {
+  const ctx = useContext(Ctx);
+  const uid = ctx && ctx.uid;
+  const [seen, setSeen] = useState(true);
+  const [i, setI] = useState(0);
+  const [box, setBox] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    if (!ctx) return undefined;
+    setI(0);
+    wasSeen(uid, `coach-${id}`).then((v) => alive && setSeen(v));
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [uid, id, ctx && ctx.coachKey]);
+  const live = steps.filter(Boolean);
+  const st = live[i];
+  const show = ctx && !seen && !ctx.blocked && st;
+  useLayoutEffect(() => {
+    if (!show) return undefined;
+    const root = ctx.root.current;
+    const el = root && root.querySelector(`[data-tour="${st.target}"]`);
+    if (!el) {
+      // il punto da mostrare non c'è in questa schermata: si passa al successivo
+      if (i < live.length - 1) setI(i + 1); else setBox(null);
+      return undefined;
+    }
+    el.scrollIntoView({ block: "center" });
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      const R = root.getBoundingClientRect();
+      setBox({ x: r.left - R.left, y: r.top - R.top, w: r.width, h: r.height, H: R.height });
+    };
+    const t = setTimeout(measure, 120);
+    measure();
+    return () => clearTimeout(t);
+  }, [show, i, st && st.target]);
+  if (!show) return null;
+  const done = () => { setSeen(true); markSeen(uid, `coach-${id}`); };
+  const next = () => (i < live.length - 1 ? setI(i + 1) : done());
+  const pad = 6;
+  const below = box ? box.y + box.h + 190 < box.H : true;
+  const target = ctx.root.current;
+  if (!target) return null;
+  return createPortal(
+    <div className="absolute inset-0 z-[45]" role="dialog" aria-label="Suggerimento">
+      {box ? (
+        <div className="absolute rounded-2xl transition-all duration-200 pointer-events-none" style={{ left: box.x - pad, top: box.y - pad, width: box.w + pad * 2, height: box.h + pad * 2, boxShadow: "0 0 0 9999px rgba(17,24,39,.6)", outline: `3px solid ${PINK}` }} />
+      ) : <div className="absolute inset-0 bg-gray-900/60" />}
+      <div className="absolute left-4 right-4 bg-white rounded-2xl p-4 shadow-xl" style={box ? (below ? { top: Math.min(box.y + box.h + pad + 12, box.H - 200) } : { bottom: box.H - box.y + pad + 12 }) : { top: "35%" }}>
+        <div className="flex items-center gap-2 mb-1">
+          <span className="text-[10px] font-bold rounded-full px-2 py-0.5 text-white" style={{ background: PINK }}>{i + 1}/{live.length}</span>
+          <span className="text-sm font-bold text-gray-900">{st.title}</span>
+        </div>
+        <p className="text-sm text-gray-600 leading-snug">{st.text}</p>
+        <div className="flex justify-between items-center mt-3">
+          <button onClick={done} className="text-xs font-semibold text-gray-400">Salta i suggerimenti</button>
+          <button onClick={next} className="text-sm font-bold text-white rounded-xl px-4 py-2" style={{ background: i < live.length - 1 ? PINK : "#111827" }}>{i < live.length - 1 ? "Avanti" : "Ho capito"}</button>
+        </div>
+      </div>
+    </div>,
+    target
+  );
+}
+
+// "Primi passi": invita a completare le cose importanti, con la spunta quando sono fatte
+export function FirstSteps({ steps, onHide }) {
+  const ctx = useContext(Ctx);
+  const uid = ctx && ctx.uid;
+  const [hidden, setHidden] = useState(true);
+  useEffect(() => { let a = true; wasSeen(uid, "primi-passi").then((v) => a && setHidden(v)); return () => { a = false; }; }, [uid]);
+  const live = steps.filter(Boolean);
+  const n = live.filter((x) => x.done).length;
+  if (!ctx || hidden || !live.length || n === live.length) return null;
+  const hide = () => { setHidden(true); markSeen(uid, "primi-passi"); if (onHide) onHide(); };
+  return (
+    <div className="rounded-2xl p-4 mb-5 border" style={{ borderColor: "#FFC2D4", background: "linear-gradient(180deg,#FFF1F5,#fff)" }} data-tour="primi-passi">
+      <div className="flex justify-between items-center">
+        <div className="text-sm font-bold text-gray-900">Primi passi · {n} di {live.length}</div>
+        <button onClick={hide} className="text-[11px] font-semibold text-gray-400">Nascondi</button>
+      </div>
+      <div className="h-1.5 rounded-full bg-white mt-2 mb-3 overflow-hidden"><div className="h-full rounded-full transition-all" style={{ width: `${(n / live.length) * 100}%`, background: PINK }} /></div>
+      {live.map((x) => (
+        <button key={x.key} onClick={() => !x.done && x.go()} className="w-full flex items-center gap-3 py-2 text-left" disabled={x.done}>
+          <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${x.done ? "text-white" : "border-2 border-gray-300 text-gray-400"}`} style={x.done ? { background: "#10B981" } : undefined}>{x.done ? "✓" : ""}</span>
+          <span className="flex-1 min-w-0"><span className={`block text-sm font-semibold ${x.done ? "text-gray-400 line-through" : "text-gray-900"}`}>{x.title}</span>{!x.done && <span className="block text-[11px] text-gray-500">{x.text}</span>}</span>
+          {!x.done && <span className="text-lg font-bold" style={{ color: PINK }}>›</span>}
+        </button>
+      ))}
     </div>
   );
 }

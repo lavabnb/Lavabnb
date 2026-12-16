@@ -6,8 +6,11 @@
 // =====================================================================
 import React, { useEffect, useMemo, useState } from "react";
 import * as P from "../pulizie/pulizieStore";
-import InvoiceBuilder from "../fatture/InvoiceBuilder";
-import { KitEditor } from "../pulizie/PulizieScreens";
+import InvoiceBuilder, { InvoiceHistory } from "../fatture/InvoiceBuilder";
+import * as F from "../fatture/fattureStore";
+import { printInvoice } from "../fatture/invoicePdf";
+import { DeliveryRoute } from "../route/DeliveryRoute";
+import { KitEditor, ApartmentSettings, GuidaHostScreen, AssignModeCard } from "../pulizie/PulizieScreens";
 import { useAudit, loadAudit, logChange, markAudit } from "./audit";
 
 const iso = (d = 0) => { const x = new Date(); x.setDate(x.getDate() + d); return x.toLocaleDateString("sv-SE"); };
@@ -43,7 +46,7 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
   const [modal, setModal] = useState(null); // {k:"client"|"cleaner"|"order", ...}
   const [wide, setWide] = useState(typeof window === "undefined" || window.innerWidth >= 1024);
   const [force, setForce] = useState(false);
-  useEffect(() => { loadAudit(); }, []);
+  useEffect(() => { loadAudit(); F.loadInvoices(); }, []);
   useEffect(() => { const f = () => setWide(window.innerWidth >= 1024); window.addEventListener("resize", f); return () => window.removeEventListener("resize", f); }, []);
   useEffect(() => {
     const k = (e) => {
@@ -134,7 +137,7 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
   const unpaid = orders.filter((o) => o.status === "consegnato" && o.paymentStatus === "da_pagare");
   const dueOf = (cid) => unpaid.filter((o) => String(o.clientId) === String(cid)).reduce((t, o) => t + o.total, 0);
   const monthIn = orders.filter((o) => o.status === "consegnato" && String(o.deliveryDate || "").slice(0, 7) === today.slice(0, 7)).reduce((t, o) => t + o.total, 0);
-  const serviceApts = s.apartments.filter((a) => s.services[a.clientId]?.pulizie && !a.pulizieOff);
+  const serviceApts = s.apartments.filter((a) => s.services[a.clientId]?.pulizie && !a.pulizieOff && C(a.clientId));
 
   // Richieste e segnalazioni: avvisi per la lavanderia + richieste degli ospiti + modifiche fatte dagli host
   const inbox = useMemo(() => {
@@ -153,9 +156,9 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
       const c = ref.startsWith("cleaning:") && s.cleanings.find((k) => k.id === ref.slice(9));
       return !!(c && c.status !== "da_assegnare");
     };
-    const n = s.notifications.filter((x) => x.to === "admin" && !x.read && ["conferma", "prenotazione", "info", "fatta", "kit", "assegnare"].includes(x.kind))
+    const n = s.notifications.filter((x) => x.to === "admin" && !x.read && ["conferma", "prenotazione", "info", "fatta", "kit", "assegnare", "calendario", "sollecito"].includes(x.kind))
       .map((x) => ({ ...x, ref: refOf(x) })).filter((x) => !solved(x, x.ref))
-      .map((x) => ({ id: `n:${x.id}`, kind: x.kind, type: { conferma: "Data bloccata", prenotazione: "Prenotazione", info: "Domanda", fatta: "Segnalazione", kit: "Kit", assegnare: "Da assegnare" }[x.kind], text: x.text, at: x.date, ref: x.ref, nid: x.id }));
+      .map((x) => ({ id: `n:${x.id}`, kind: x.kind, type: { conferma: "Data bloccata", prenotazione: "Prenotazione", info: "Domanda", fatta: "Segnalazione", kit: "Kit", assegnare: "Da assegnare", calendario: "Calendario", sollecito: "Pagamento" }[x.kind], text: x.text, at: x.date, ref: x.ref, nid: x.id }));
     const g = s.requests.filter((r) => r.status === "nuova").map((r) => ({ id: `g:${r.id}`, kind: "ospite", type: "Richiesta ospite", text: `${A(r.apartmentId)?.name || ""}: ${r.text}`, at: r.createdAt, rid: r.id, ref: `apt:${r.apartmentId}` }));
     const h = audit.list.filter((r) => r.role === "host" && !r.seen).map((r) => ({ id: `h:${r.id}`, kind: "host", type: "Modifica dell'host", text: `${r.who}: ${r.label}`, at: r.at, audit: r }));
     return [...n, ...g, ...h].sort((a, b) => String(b.at).localeCompare(String(a.at)));
@@ -202,10 +205,13 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
     ...s.cleaners.filter((w) => `${w.name} ${w.email}`.toLowerCase().includes(ql)).map((w) => ["Addetta", w.name, () => setSel({ k: "cleaner", id: w.id })]),
   ].slice(0, 12) : [];
 
+  const fsT = F.useFatture();
+  const tr = data.trash || {};
+  const trashCount = (tr.clients || []).length + (tr.addresses || []).length + (tr.orders || []).length + (s.archivedCleaners || []).length + (fsT.deleted || []).length;
   const NAV = [
     ["Operativo"], ["panoramica", "Panoramica"], ["richieste", "Richieste e segnalazioni", inbox.length, "amber"], ["errori", "Errori e sistema", problems.filter((p) => p.lv === "err").length, "red"],
     ["Gestione"], ["clienti", "Clienti", clients.length], ["ordini", "Ordini", orders.filter((o) => o.status !== "consegnato").length], ["pulizie", "Pulizie", s.cleanings.filter((c) => c.status === "da_assegnare").length, "red"], ["addette", "Addette", s.cleaners.length], ["kit", "Kit e scorte"], ["fatture", "Fatture e incassi"],
-    ["Controllo"], ["interfacce", "Interfacce (vedi come)"], ["registro", "Registro modifiche", audit.list.length],
+    ["Controllo"], ["interfacce", "Interfacce (vedi come)"], ["registro", "Registro modifiche", audit.list.length], ["cestino", "Cestino (7 giorni)", trashCount],
   ];
   const go = (v) => { setView(v); setSel(null); };
   // Porta al "posto" giusto per sistemare: sezione + scheda aperta
@@ -221,6 +227,7 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
     else if (k === "apt") { setView(x.kind === "kit" ? "kit" : "pulizie"); setSel({ k: "apt", id }); }
     else if (k === "order") { setView("ordini"); setSel({ k: "order", id: Number(id) }); }
     else if (k === "client") { setView("clienti"); setSel({ k: "client", id }); }
+    else if (k === "invoice") { setView("fatture"); setSel(null); }
   };
   const viewAs = (kind, id) => { setAs({ kind, id }); setView("interfacce"); setSel(null); };
   const pageProps = { who, goTo, setModal, s, data, clients, orders, C, A, W, setSel, sel, go, viewAs, record, say, today, ordersToday, cleaningsToday, unpaid, dueOf, monthIn, serviceApts, inbox, problems, deliver, pay, assign, setSvc, sectionsOf, audit, undo, undoOps, setInvoiceFor, actions, as, setAs, renderAs };
@@ -316,7 +323,7 @@ const PAGES = {
           ))}
         </div>
         <div className="grid grid-cols-3 gap-3 mb-4">
-          <Card title="Consegne di oggi" right={<button className="text-xs text-blue-700 font-semibold" onClick={() => go("ordini")}>Tutte</button>}>
+          <Card title="Consegne di oggi" right={<span className="flex gap-3">{ordersToday.filter((o) => o.status !== "consegnato").length > 1 && <button className="text-xs text-blue-700 font-semibold" onClick={() => p.setModal({ k: "route" })}>Giro ottimizzato</button>}<button className="text-xs text-blue-700 font-semibold" onClick={() => go("ordini")}>Tutte</button></span>}>
             {ordersToday.length ? ordersToday.map((o) => (
               <div key={o.id} className="flex justify-between items-center gap-2 py-1.5 border-t border-gray-100 first:border-0 text-sm">
                 <button className="text-left" onClick={() => setSel({ k: "order", id: o.id })}><b>{o.deliveryTime || "—"}</b> {o.addressLabel || C(o.clientId)?.name}<div className="text-[11px] text-gray-400">{C(o.clientId)?.name} · {o.items.reduce((t, i) => t + i.qty, 0)} pezzi</div></button>
@@ -433,36 +440,11 @@ const PAGES = {
     );
   },
 
-  fatture: (p) => {
-    const { s, clients, orders, dueOf, setInvoiceFor, setSel } = p;
-    const rows = clients.map((c) => {
-      const o = orders.filter((x) => String(x.clientId) === String(c.id) && x.status === "consegnato");
-      const host = P.modeOf(s, c.id) === "host";
-      const aptIds = s.apartments.filter((a) => String(a.clientId) === String(c.id)).map((a) => a.id);
-      const cl = host ? [] : s.cleanings.filter((x) => x.status === "fatta" && aptIds.includes(x.apartmentId));
-      return { c, o, cl, due: dueOf(c.id) };
-    }).filter((r) => r.o.length || r.cl.length);
-    return (
-      <>
-        <H t="Fatture e incassi" sub="Per ogni cliente: consegnato, pulizie fatte e quanto resta da incassare. La fattura si crea con lo stesso strumento dell'app." />
-        <Table>
-          <thead><tr><Th>Cliente</Th><Th>Ordini consegnati</Th><Th>Pulizie fatte</Th><Th>Da incassare</Th><Th w={140}> </Th></tr></thead>
-          <tbody>
-            {rows.map(({ c, o, cl, due }) => (
-              <tr key={c.id} onClick={() => setSel({ k: "client", id: c.id, tab: "ordini" })} className="cursor-pointer hover:bg-gray-50">
-                <Td><b>{c.name}</b></Td><Td>{o.length}</Td><Td>{cl.length}</Td><Td>{due ? <b>{euro(due)}</b> : "—"}</Td>
-                <Td onClick={(e) => e.stopPropagation()}><Btn pri onClick={() => setInvoiceFor(c.id)}>Crea fattura</Btn></Td>
-              </tr>
-            ))}
-          </tbody>
-        </Table>
-      </>
-    );
-  },
+  fatture: (p) => <InvoicesPage {...p} />,
 
   richieste: (p) => {
     const { inbox, undo, undoOps, say, goTo } = p;
-    const color = { "Data bloccata": "bg-amber-50 text-amber-800", Segnalazione: "bg-rose-50 text-rose-700", Domanda: "bg-blue-50 text-blue-700", Prenotazione: "bg-blue-50 text-blue-700", Kit: "bg-blue-50 text-blue-700", "Richiesta ospite": "bg-purple-50 text-purple-700", "Modifica dell'host": "bg-gray-100 text-gray-700", "Da assegnare": "bg-rose-50 text-rose-700" };
+    const color = { "Data bloccata": "bg-amber-50 text-amber-800", Segnalazione: "bg-rose-50 text-rose-700", Domanda: "bg-blue-50 text-blue-700", Prenotazione: "bg-blue-50 text-blue-700", Kit: "bg-blue-50 text-blue-700", "Richiesta ospite": "bg-purple-50 text-purple-700", "Modifica dell'host": "bg-gray-100 text-gray-700", "Da assegnare": "bg-rose-50 text-rose-700", Calendario: "bg-rose-50 text-rose-700", Pagamento: "bg-amber-50 text-amber-800" };
     return (
       <>
         <H t="Richieste e segnalazioni" sub="Quello che chiedono o cambiano host, addette e ospiti, e gli avvisi delle pulizie: tutto qui" />
@@ -503,6 +485,7 @@ const PAGES = {
   },
 
   interfacce: (p) => <InterfacesPage {...p} />,
+  cestino: (p) => <TrashPage {...p} />,
 
   registro: (p) => {
     const { audit, undo, undoOps } = p;
@@ -616,7 +599,10 @@ function CleaningsPage({ s, A, C, W, setSel, sel, assign }) {
   rows = [...rows].sort((a, b) => (st === "fatta" ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)));
   return (
     <>
-      <H t="Pulizie" sub="Assegna direttamente dalla tabella. Le pulizie dei clienti che le gestiscono da sé le vedi, ma le assegna l'host." />
+      <div className="flex items-start justify-between gap-4">
+        <H t="Pulizie" sub="Assegna direttamente dalla tabella. Le pulizie dei clienti che le gestiscono da sé le vedi, ma le assegna l'host." />
+        <details className="relative"><summary className="text-sm font-semibold border border-gray-300 rounded-lg px-3 py-1.5 bg-white cursor-pointer list-none">Assegnazione automatica ▾</summary><div className="absolute right-0 top-10 z-20 w-80 bg-white rounded-2xl shadow-lg"><AssignModeCard /></div></details>
+      </div>
       <div className="flex gap-3 items-center mb-1 flex-wrap">
         <Chips value={st} onChange={setSt} items={[["prossime", "Prossime"], ["da_assegnare", "Da assegnare"], ["da_confermare", "Date bloccate"], ["fatta", "Fatte"], ["tutte", "Tutte"]]} />
         <select value={apt} onChange={(e) => setApt(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-1 text-sm mb-3"><option value="">Tutti gli appartamenti</option>{s.apartments.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
@@ -733,7 +719,7 @@ function SidePanel(p) {
     const sec = sectionsOf(c.id);
     const T = [["profilo", "Profilo"], ["servizi", "Servizi"], ["strutture", "Strutture"], ["listino", "Listino"], ...(sv.pulizie ? [["kit", "Kit"]] : []), ["ordini", "Ordini"]];
     const delClient = async () => {
-      if (!window.confirm(`Eliminare ${c.name}? Si cancellano la scheda, le strutture e il listino. Gli ordini già fatti potrebbero impedirlo.`)) return;
+      if (!window.confirm(`Eliminare ${c.name}? Non potrà più entrare nell'app. Resta nel Cestino 7 giorni con strutture, listino e ordini: puoi ripristinarlo da lì.`)) return;
       const r = await actions.deleteClient(c.id);
       if (r && r.ok === false) say(r.error); else { logChange({ who: p.who || "Lavanderia", entity: "cliente", entityId: c.id, label: `Cliente eliminato: ${c.name}`, op: "client.delete" }); say(`${c.name} eliminato`); setSel(null); }
     };
@@ -745,7 +731,7 @@ function SidePanel(p) {
       setAddr(null);
     };
     const delAddr = async (ad) => {
-      if (!window.confirm(`Eliminare la struttura "${ad.label || ad.address}"?`)) return;
+      if (!window.confirm(`Eliminare la struttura "${ad.label || ad.address}"? Resta nel Cestino 7 giorni.`)) return;
       const r = await actions.deleteAddress(ad.id);
       if (r && r.ok === false) return say(r.error);
       record({ entity: "struttura", entityId: ad.id, label: `${c.name}: struttura ${ad.label || ad.address} eliminata`, op: "address.delete" });
@@ -760,7 +746,11 @@ function SidePanel(p) {
           {!c.userId && <InviteBox name={c.name} email={c.account.email} phone={c.account.phone} say={say} />}
           {prof.map(([f, l, v]) => <Field key={f} label={l}><input defaultValue={v || ""} onBlur={(e) => e.target.value !== (v || "") && setProfile(c, f, e.target.value)} className={inp} /></Field>)}
           <Field label="Email (accesso)"><span className="text-sm text-gray-600">{c.account.email}</span></Field>
-          <div className="flex gap-2 mt-2"><Btn onClick={() => viewAs("host", c.id)}>Vedi l'app come {c.name}</Btn><Btn onClick={() => setModal({ k: "order", clientId: c.id })}>+ Nuovo ordine</Btn></div>
+          <div className="flex gap-2 mt-2 flex-wrap"><Btn onClick={() => viewAs("host", c.id)}>Vedi l'app come {c.name}</Btn><Btn onClick={() => setModal({ k: "order", clientId: c.id })}>+ Nuovo ordine</Btn></div>
+          <button onClick={() => setModal({ k: "full", clientId: c.id })} className="w-full mt-3 text-left border border-gray-200 rounded-xl px-3 py-2.5 hover:border-gray-400">
+            <span className="block text-sm font-semibold">Tutte le impostazioni del cliente</span>
+            <span className="block text-[11px] text-gray-500">Pagamento, consegna, credito, listino con nuovi capi, servizi: tolte dal telefono, ora sono qui</span>
+          </button>
           <button onClick={delClient} className="mt-6 text-sm font-semibold text-rose-600">Elimina cliente</button>
         </>}
         {tab === "kit" && <KitEditor client={c} catalog={data.catalog || []} />}
@@ -779,7 +769,19 @@ function SidePanel(p) {
               return (
                 <div key={ad.id} className="border border-gray-200 rounded-xl p-3 mb-2 text-sm">
                   <div className="flex justify-between gap-2"><b>{ad.label || "Struttura"}</b><button onClick={() => delAddr(ad)} className="text-xs text-rose-600 font-semibold">Elimina</button></div><div className="text-xs text-gray-500">{ad.address}</div>
-                  {apt && <button className="text-xs text-blue-700 font-semibold mt-1" onClick={() => setSel({ k: "apt", id: apt.id })}>Impostazioni pulizie e guida</button>}
+                  {apt ? (
+                    <span className="flex gap-3 mt-1">
+                      <button className="text-xs text-blue-700 font-semibold" onClick={() => setModal({ k: "apt", id: apt.id })}>Apri la struttura (calendari, letti, accesso…)</button>
+                      <button className="text-xs text-gray-600 font-semibold" onClick={() => setSel({ k: "apt", id: apt.id })}>Riepilogo</button>
+                    </span>
+                  ) : (sv.pulizie || sv.guida) ? (
+                    <button className="text-xs text-blue-700 font-semibold mt-1" onClick={() => {
+                      const id = P.addApartment(c.id, ad.label || ad.address, ad.address);
+                      P.updateApartment(id, { addressId: ad.id });
+                      record({ entity: "appartamento", entityId: id, label: `${c.name}: attivata la struttura ${ad.label || ad.address} per pulizie/guida`, op: "apt.create" });
+                      setModal({ k: "apt", id });
+                    }}>Attiva pulizie e guida per questa struttura</button>
+                  ) : <span className="block text-[11px] text-gray-400 mt-1">Pulizie e guida non attive per questo cliente (scheda Servizi)</span>}
                 </div>
               );
             })}
@@ -889,7 +891,7 @@ function SidePanel(p) {
         <div className="flex gap-2 mt-3"><Btn onClick={() => viewAs("addetta", w.id)}>Vedi l'app come lei</Btn></div>
         <button className="mt-6 text-sm font-semibold text-rose-600" onClick={() => {
           const n = s.cleanings.filter((c) => c.cleanerId === w.id && !["fatta", "annullata"].includes(c.status)).length;
-          if (!window.confirm(`Eliminare ${w.name}?${n ? ` Le sue ${n} pulizie in programma tornano da assegnare.` : ""} Non potrà più entrare nell'app. Potrai ripristinarla dal Registro modifiche o da Addette → Eliminate.`)) return;
+          if (!window.confirm(`Eliminare ${w.name}?${n ? ` Le sue ${n} pulizie in programma tornano da assegnare.` : ""} Non potrà più entrare nell'app. Resta nel Cestino 7 giorni: puoi ripristinarla da lì.`)) return;
           const snap = P.deleteCleaner(w.id);
           logChange({ who: p.who || "Lavanderia", entity: "addetta", entityId: w.id, label: `Addetta eliminata: ${w.name}`, op: "cleaner.delete", before: snap ? { ...snap, cleaner: undefined, name: w.name } : null });
           say(`${w.name} eliminata`); setSel(null);
@@ -917,6 +919,8 @@ function SidePanel(p) {
         <Field label="Calendari"><span className="text-sm">{a.icalLinks.length ? a.icalLinks.map((l) => l.platform).join(", ") : <span className="text-rose-600">nessuno</span>}{sync.at ? <div className={`text-[11px] ${sync.ok === false ? "text-rose-600" : "text-gray-400"}`}>{sync.ok === false ? sync.error : "letto"} · {new Date(sync.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</div> : null}</span></Field>
         <div className="flex gap-2 mt-3 flex-wrap">
           <Btn onClick={async () => { say("Leggo il calendario…"); const r = await P.syncIcal(a.id); say(r && r.ok ? `Calendario letto: ${r.created || 0} nuove pulizie` : `Non letto: ${(r && r.error) || "riprova"}`); }}>Aggiorna calendario</Btn>
+          <Btn pri onClick={() => setModal({ k: "apt", id: a.id })}>Tutte le impostazioni</Btn>
+          {s.services[a.clientId]?.guida && <Btn onClick={() => setModal({ k: "guida", clientId: a.clientId })}>Modifica la guida</Btn>}
           {s.services[a.clientId]?.guida && <Btn onClick={() => viewAs("ospite", a.id)}>Vedi la guida</Btn>}
         </div>
       </>
@@ -940,7 +944,7 @@ function Frame({ title, sub, children, err, close }) {
     </div>
   );
 }
-function Modal({ modal, setModal, actions, clients, C, s, say, record, openAt, renderAs }) {
+function Modal({ modal, setModal, actions, clients, C, s, say, record, openAt, renderAs, ordersToday, deliver }) {
   const [f, setF] = useState({ clientType: "privato", owner: "" });
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -958,6 +962,32 @@ function Modal({ modal, setModal, actions, clients, C, s, say, record, openAt, r
       </div>
     );
   }
+
+  if (modal.k === "apt" || modal.k === "guida") {
+    const apt = modal.k === "apt" ? s.apartments.find((x) => x.id === modal.id) : null;
+    const client = C(modal.k === "apt" ? apt?.clientId : modal.clientId);
+    return (
+      <div className="fixed inset-0 bg-black/40 z-40 flex justify-center items-start overflow-auto py-6" onClick={close}>
+        <div className="bg-white w-full max-w-md rounded-2xl overflow-hidden h-[88vh] flex flex-col" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={modal.k === "apt" ? "Impostazioni struttura" : "Guida ospiti"}>
+          <div className="flex justify-between items-center px-4 py-2 border-b border-gray-100 text-xs text-gray-500"><span>{client?.name} · stesse schermate dell'app: le modifiche valgono subito</span><button onClick={close} className="font-semibold">Chiudi ✕</button></div>
+          <div className="flex-1 overflow-y-auto">
+            {modal.k === "apt" && apt && <ApartmentSettings apt={apt} cleaners={s.cleaners} admin clientName={client?.name} onBack={close} />}
+            {modal.k === "guida" && client && <GuidaHostScreen client={client} admin />}
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (modal.k === "full") {
+    return (
+      <div className="fixed inset-0 bg-black/40 z-40 flex justify-center items-start overflow-auto py-6" onClick={close}>
+        <div className="bg-white w-full max-w-md rounded-2xl overflow-hidden h-[88vh] flex flex-col" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Impostazioni cliente">
+          {renderAs("cliente-completo", modal.clientId, { onDone: () => close() })}
+        </div>
+      </div>
+    );
+  }
+  if (modal.k === "route") return <RouteModal close={close} orders={ordersToday} apartments={s.apartments} C={C} deliver={deliver} />;
 
   if (modal.k === "client") {
     const save = async () => {
@@ -1011,4 +1041,173 @@ function Modal({ modal, setModal, actions, clients, C, s, say, record, openAt, r
     );
   }
   return null;
+}
+
+// =====================================================================
+// Fatture: bozze di fine mese, emesse (cronologia con PDF), solleciti, per cliente
+// =====================================================================
+const MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
+const monthOf = (k) => `${MESI[Number(k.slice(5)) - 1]} ${k.slice(0, 4)}`;
+const prevMonth = (k, n = -1) => { const d = new Date(Number(k.slice(0, 4)), Number(k.slice(5)) - 1 + n, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
+function InvoicesPage({ s, clients, orders, dueOf, setInvoiceFor, setSel, say, today, actions }) {
+  const fs = F.useFatture();
+  useEffect(() => { F.loadInvoices(); }, []);
+  const [tab, setTab] = useState("bozze");
+  const [month, setMonth] = useState(prevMonth(today.slice(0, 7)));
+  const [open, setOpen] = useState(null);
+  const [busy, setBusy] = useState("");
+  const drafts = F.monthDrafts({ month, clients, orders, cleanings: s.cleanings, apartments: s.apartments, services: s.services }, fs);
+  const due = F.dueSoon(fs, today);
+  const companyOk = /^\d{11}$/.test(fs.company.partitaIva || "");
+  const emit = async (d) => {
+    setBusy(String(d.client.id));
+    const r = await F.createInvoice({ client: d.client, buyer: d.buyer, lines: d.lines, orderIds: d.orders.map((o) => o.id), cleaningIds: d.cleanings.map((c) => c.id) });
+    setBusy("");
+    if (!r.ok) return say(r.error);
+    logChange({ who: "Lavanderia", entity: "fattura", entityId: r.invoice.id, label: `Fattura ${r.invoice.numero} emessa a ${d.client.name} (${euro(r.invoice.totale)})`, op: "invoice.create" });
+    say(`Fattura ${r.invoice.numero} emessa`);
+  };
+  const remindText = (inv) => `Buongiorno, vi ricordo la fattura n. ${inv.numero} di ${euro(inv.totale)} ${inv.late ? "scaduta il" : "in scadenza il"} ${dm(inv.scad)}/${inv.scad.slice(0, 4)}.${fs.company.iban ? ` Potete saldarla con bonifico a IBAN ${fs.company.iban}.` : ""} Grazie, ${fs.company.denominazione || "LavaBNB"}`;
+  const T = [["bozze", `Fine mese${drafts.length ? ` · ${drafts.length}` : ""}`], ["emesse", `Emesse · ${fs.invoices.length}`], ["solleciti", `Solleciti${due.length ? ` · ${due.length}` : ""}`], ["clienti", "Per cliente"]];
+  return (
+    <>
+      <H t="Fatture e incassi" sub="Bozze pronte a fine mese, cronologia con PDF, solleciti dei pagamenti" />
+      <Chips value={tab} onChange={setTab} items={T} />
+      {!companyOk && <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-2 mb-3 text-sm text-amber-900">Completa i dati della tua azienda (P.IVA, indirizzo, IBAN, logo): apri una fattura di un cliente → "Dati della tua azienda".</div>}
+
+      {tab === "bozze" && (
+        <>
+          <div className="flex items-center gap-2 mb-3">
+            <Btn onClick={() => setMonth(prevMonth(month))}>‹</Btn>
+            <span className="font-semibold capitalize w-40 text-center">{monthOf(month)}</span>
+            <Btn onClick={() => setMonth(prevMonth(month, 1))} disabled={month >= today.slice(0, 7)}>›</Btn>
+            {drafts.length > 1 && <Btn pri className="ml-auto" disabled={!!busy} onClick={async () => { for (const d of drafts) if (!d.missing.length) await emit(d); }}>Emetti tutte quelle complete</Btn>}
+          </div>
+          {!drafts.length && <Card><div className="text-sm text-gray-500">Niente da fatturare per {monthOf(month)}: tutto già fatturato o nessuna consegna.</div></Card>}
+          {drafts.length > 0 && (
+            <Table>
+              <thead><tr><Th>Cliente</Th><Th>Biancheria</Th><Th>Pulizie</Th><Th>Imponibile</Th><Th>Totale</Th><Th w={250}> </Th></tr></thead>
+              <tbody>{drafts.map((d) => (
+                <React.Fragment key={d.client.id}>
+                  <tr className="hover:bg-gray-50">
+                    <Td><b>{d.client.name}</b>{d.missing.length > 0 && <div className="text-[11px] text-amber-700">Mancano: {d.missing.join(", ")}</div>}</Td>
+                    <Td>{d.orders.length ? `${d.orders.length} ordini` : "—"}</Td>
+                    <Td>{d.cleanings.length ? `${d.cleanings.length} pulizie` : "—"}</Td>
+                    <Td>{euro(d.imponibile)}</Td><Td><b>{euro(d.totale)}</b></Td>
+                    <Td><span className="flex gap-2">
+                      <Btn onClick={() => setOpen(open === d.client.id ? null : d.client.id)}>{open === d.client.id ? "Chiudi" : "Controlla"}</Btn>
+                      <Btn onClick={() => printInvoice({ numero: "BOZZA", data: today, seller: fs.company, buyer: d.buyer, lines: d.lines, imponibile: d.imponibile, iva: d.iva, totale: d.totale }, fs.company)}>Anteprima PDF</Btn>
+                      <Btn pri disabled={busy === String(d.client.id)} onClick={() => (d.missing.length ? setInvoiceFor(d.client.id) : emit(d))}>{d.missing.length ? "Completa" : "Emetti"}</Btn>
+                    </span></Td>
+                  </tr>
+                  {open === d.client.id && (
+                    <tr><td colSpan={6} className="bg-gray-50 px-4 py-3">
+                      {d.lines.map((l, i) => <div key={i} className="flex justify-between text-xs py-0.5"><span>{l.descrizione}{l.quantita > 1 ? ` × ${l.quantita}` : ""}</span><span>{euro(l.totale)}</span></div>)}
+                      <div className="text-[11px] text-gray-500 mt-2">Per togliere una riga o cambiare i dati del cliente usa <button className="underline" onClick={() => setInvoiceFor(d.client.id)}>Modifica nella fattura del cliente</button>.</div>
+                    </td></tr>
+                  )}
+                </React.Fragment>
+              ))}</tbody>
+            </Table>
+          )}
+          <p className="text-xs text-gray-500 mt-3">Le bozze si preparano da sole con quello che è stato consegnato e pulito nel mese. Il numero si assegna solo quando premi Emetti.</p>
+        </>
+      )}
+
+      {tab === "emesse" && (
+        <Card><InvoiceHistory invoices={fs.invoices} onOpen={(inv) => setInvoiceFor(inv.clientId)} /></Card>
+      )}
+
+      {tab === "solleciti" && (
+        <>
+          {!due.length && <Card><div className="text-sm text-emerald-700">Nessuna fattura in scadenza nei prossimi 10 giorni.</div></Card>}
+          {due.length > 0 && (
+            <Table>
+              <thead><tr><Th>Fattura</Th><Th>Cliente</Th><Th>Scadenza</Th><Th>Importo</Th><Th>Promemoria</Th><Th w={280}> </Th></tr></thead>
+              <tbody>{due.map((inv) => {
+                const c = clients.find((x) => String(x.id) === String(inv.clientId));
+                const txt = remindText(inv);
+                const phone = String(c?.account?.phone || "").replace(/[^0-9]/g, "");
+                return (
+                  <tr key={inv.id}>
+                    <Td><b>{inv.numero}</b></Td><Td>{inv.buyer?.denominazione || c?.name}</Td>
+                    <Td><Pill c={inv.late ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-800"}>{inv.late ? `scaduta da ${-inv.days} gg` : inv.days === 0 ? "scade oggi" : `tra ${inv.days} gg`}</Pill></Td>
+                    <Td><b>{euro(inv.totale)}</b></Td>
+                    <Td className="text-xs">{inv.remindedAt ? `inviato ${new Date(inv.remindedAt).toLocaleDateString("it-IT")}` : "—"}</Td>
+                    <Td><span className="flex gap-2 flex-wrap">
+                      <a href={`https://wa.me/${phone}?text=${encodeURIComponent(txt)}`} target="_blank" rel="noreferrer" onClick={() => F.setInvoiceReminded(inv.id)} className="rounded-lg px-3 py-1.5 text-sm font-semibold border border-gray-300 bg-white">WhatsApp</a>
+                      <a href={`mailto:${c?.account?.email || ""}?subject=${encodeURIComponent(`Promemoria fattura ${inv.numero}`)}&body=${encodeURIComponent(txt)}`} onClick={() => F.setInvoiceReminded(inv.id)} className="rounded-lg px-3 py-1.5 text-sm font-semibold border border-gray-300 bg-white">Email</a>
+                      <Btn onClick={() => F.setInvoicePaid(inv.id, true)}>Pagata</Btn>
+                    </span></Td>
+                  </tr>
+                );
+              })}</tbody>
+            </Table>
+          )}
+          <p className="text-xs text-gray-500 mt-3">{fs.company.promemoria !== false ? "10 giorni prima della scadenza il cliente riceve da solo un promemoria nell'app. Qui puoi mandargli anche un messaggio già scritto." : "Il promemoria automatico è spento (Dati della tua azienda)."}</p>
+        </>
+      )}
+
+      {tab === "clienti" && (() => {
+        const rows = clients.map((c) => ({ c, inv: fs.invoices.filter((i) => String(i.clientId) === String(c.id)), due: dueOf(c.id) })).filter((r) => r.inv.length || r.due);
+        return (
+          <Table>
+            <thead><tr><Th>Cliente</Th><Th>Fatture</Th><Th>Da pagare (fatture)</Th><Th>Ordini consegnati non pagati</Th><Th w={140}> </Th></tr></thead>
+            <tbody>{rows.map(({ c, inv, due: d }) => (
+              <tr key={c.id} onClick={() => setSel({ k: "client", id: c.id, tab: "ordini" })} className="cursor-pointer hover:bg-gray-50">
+                <Td><b>{c.name}</b></Td><Td>{inv.length}</Td>
+                <Td>{euro(inv.filter((i) => !i.paidAt).reduce((t, i) => t + i.totale, 0))}</Td>
+                <Td>{d ? <b>{euro(d)}</b> : "—"}</Td>
+                <Td onClick={(e) => e.stopPropagation()}><Btn pri onClick={() => setInvoiceFor(c.id)}>Nuova fattura</Btn></Td>
+              </tr>
+            ))}</tbody>
+          </Table>
+        );
+      })()}
+    </>
+  );
+}
+
+function RouteModal({ close, orders, apartments, C, deliver }) {
+  const fs = F.useFatture();
+  const co = fs.company || {};
+  const start = [co.indirizzo, [co.cap, co.comune].filter(Boolean).join(" "), co.provincia].filter(Boolean).join(", ");
+  return (
+    <div className="fixed inset-0 bg-black/40 z-40 flex justify-center items-start overflow-auto py-8" onClick={close}>
+      <div className="bg-white w-full max-w-md rounded-2xl p-5" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Giro consegne">
+        <div className="flex justify-between items-center mb-3"><h2 className="text-lg font-bold">Giro di oggi</h2><button onClick={close} className="text-sm text-gray-500">Chiudi ✕</button></div>
+        <DeliveryRoute orders={orders} apartments={apartments} start={start || null} startLabel={start || "Lavanderia"} clientName={(id) => C(id)?.name || ""} onDelivered={(id) => deliver([id])} />
+      </div>
+    </div>
+  );
+}
+
+// =====================================================================
+// Cestino: quello che è stato eliminato resta 7 giorni e si può ripristinare
+// =====================================================================
+function TrashPage({ data, s, C, actions, say, audit, undo }) {
+  const fs = F.useFatture();
+  const tr = data.trash || {};
+  const left = (at) => { const d = 7 - Math.floor((Date.now() - Date.parse(at)) / 864e5); return d <= 0 ? "si cancella oggi" : d === 1 ? "ancora 1 giorno" : `ancora ${d} giorni`; };
+  const rows = [
+    ...(tr.clients || []).map((c) => ({ id: `c${c.id}`, type: "Cliente", name: c.name, at: c.deletedAt, restore: () => actions.restoreItem("clients", c.id) })),
+    ...(tr.addresses || []).map((a) => ({ id: `a${a.id}`, type: "Struttura", name: `${a.label || a.address} · ${C(a.clientId)?.name || ""}`, at: a.deletedAt, restore: () => actions.restoreItem("client_addresses", a.id) })),
+    ...(tr.orders || []).map((o) => ({ id: `o${o.id}`, type: "Ordine", name: `#${o.id} · ${C(o.clientId)?.name || ""} · ${euro(o.total)}`, at: o.deletedAt, restore: () => actions.restoreItem("orders", o.id) })),
+    ...(s.archivedCleaners || []).map((w) => ({ id: `w${w.id}`, type: "Addetta", name: w.name, at: w.archivedAt, restore: () => { const log = audit.list.find((r) => r.op === "cleaner.delete" && String(r.entityId) === String(w.id) && !r.undone); return log ? undo(log) : P.restoreCleaner(w.id, {}); } })),
+    ...(fs.deleted || []).map((i) => ({ id: `f${i.id}`, type: "Fattura", name: `N. ${i.numero} · ${i.buyer?.denominazione || ""} · ${euro(i.totale)}`, at: i.deletedAt, restore: () => F.restoreInvoice(i.id) })),
+  ].filter((r) => r.at).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  return (
+    <>
+      <H t="Cestino" sub="Clienti, strutture, ordini, addette e fatture eliminate: restano qui 7 giorni, poi si cancellano per sempre" />
+      {!rows.length ? <Card><div className="text-sm text-gray-500">Il cestino è vuoto.</div></Card> : (
+        <Table>
+          <thead><tr><Th w={110}>Tipo</Th><Th>Cosa</Th><Th w={130}>Eliminato il</Th><Th w={150}>Si cancella</Th><Th w={130}> </Th></tr></thead>
+          <tbody>{rows.map((r) => (
+            <tr key={r.id}><Td><Pill>{r.type}</Pill></Td><Td>{r.name}</Td><Td className="text-xs">{new Date(r.at).toLocaleDateString("it-IT")}</Td><Td className="text-xs text-gray-500">{left(r.at)}</Td>
+              <Td><Btn onClick={async () => { const res = await r.restore(); if (res && res.ok === false) say(res.error); else say(`${r.type} ripristinato`); }}>Ripristina</Btn></Td></tr>
+          ))}</tbody>
+        </Table>
+      )}
+    </>
+  );
 }

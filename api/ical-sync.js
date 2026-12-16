@@ -84,15 +84,21 @@ async function modeOf(clientId) {
 }
 async function pickCleaner(settings, apt, date, time) {
   const mode = await modeOf(apt.client_id);
-  if (settings.autoAssign === false && mode !== "host") return { cleanerId: null, assignedBy: null };
   const day = await q(`select cleaner_id, time, helpers from pz_cleanings where date = $1 and status <> 'annullata'`, [date]);
   const busy = (id) => day.some((c) => c.time === time && (c.cleaner_id === id || (c.helpers || []).some((h) => h.cleanerId === id)));
-  if (apt.preferred_cleaner_id && !busy(apt.preferred_cleaner_id)) return { cleanerId: apt.preferred_cleaner_id, assignedBy: "preferita" };
   // Solo le addette giuste: quelle dell'host se le gestisce lui, altrimenti quelle della lavanderia
   const all = await q(`select id, owner_client_id from pz_cleaners where archived_at is null`)
     .catch(() => q(`select id, owner_client_id from pz_cleaners`))
     .catch(() => q(`select id from pz_cleaners`));
   const cleaners = all.filter((c) => (mode === "host" ? String(c.owner_client_id || "") === String(apt.client_id) : !c.owner_client_id));
+  // una sola addetta: sempre a lei (se libera a quell'ora)
+  if (cleaners.length === 1) return busy(cleaners[0].id) ? { cleanerId: null, assignedBy: null } : { cleanerId: cleaners[0].id, assignedBy: "unica" };
+  // "auto" = preferita, poi la più libera · "preferita" = solo la preferita · "manuale" = scelgo io
+  const how = mode === "host" ? "auto" : settings.assignMode || (settings.autoAssign === false ? "manuale" : "auto");
+  if (how === "manuale") return { cleanerId: null, assignedBy: null };
+  const pref = apt.preferred_cleaner_id && cleaners.some((c) => c.id === apt.preferred_cleaner_id) ? apt.preferred_cleaner_id : null;
+  if (pref && !busy(pref)) return { cleanerId: pref, assignedBy: "preferita" };
+  if (how === "preferita") return { cleanerId: null, assignedBy: null };
   const load = (id) => day.filter((c) => c.cleaner_id === id).length;
   const free = cleaners.filter((c) => !busy(c.id)).sort((a, b) => load(a.id) - load(b.id));
   return free[0] ? { cleanerId: free[0].id, assignedBy: "auto" } : { cleanerId: null, assignedBy: null };
@@ -202,6 +208,35 @@ async function syncApartment(apt, settings) {
   return { created, cancelled, errors, details, ignored, cancelSkipped };
 }
 
+// Lavori automatici fatti a ogni giro dell'aggiornamento (ogni 30 minuti)
+const eur = (n) => Number(n).toLocaleString("it-IT", { style: "currency", currency: "EUR" });
+async function dailyJobs() {
+  // 1) Promemoria pagamento: 10 giorni prima della scadenza, una volta sola per fattura
+  const co = ((await q(`select data from pz_company where id = 1`).catch(() => []))[0] || {}).data || {};
+  if (co.promemoria !== false) {
+    const days = Number(co.giorniPagamento) || 30;
+    const rows = await q(
+      `select id, numero, client_id, totale, coalesce(scadenza, data + $1::int)::text as scad from pz_invoices
+        where deleted_at is null and paid_at is null and reminded_at is null and coalesce(scadenza, data + $1::int) <= current_date + 10`,
+      [days]
+    ).catch(() => []);
+    for (const r of rows) {
+      const d = r.scad.split("-").reverse().join("/");
+      const msg = `Promemoria: la fattura n. ${r.numero} di ${eur(r.totale)} scade il ${d}.${co.iban ? ` Puoi pagarla con bonifico a IBAN ${co.iban}.` : ""} Se l'hai già pagata, ignora questo messaggio. Grazie!`;
+      await q(`insert into notifications (client_id, message, audience) values ($1, $2, 'client')`, [r.client_id, msg]).catch(() => {});
+      await notify("admin", "sollecito", `Promemoria inviato a ${r.numero}: scade il ${d} (${eur(r.totale)})`, `invoice:${r.id}`).catch(() => {});
+      await q(`update pz_invoices set reminded_at = now() where id = $1`, [r.id]);
+    }
+  }
+  // 2) Cestino: quello che è stato eliminato da più di 7 giorni si cancella per sempre
+  await q(`delete from pz_invoices where deleted_at < now() - interval '7 days'`).catch(() => {});
+  await q(`delete from pz_cleaners where archived_at < now() - interval '7 days'`).catch(() => {});
+  await q(`delete from client_addresses where deleted_at < now() - interval '7 days'`).catch(() => {});
+  await q(`delete from returns where order_id in (select id from orders where deleted_at < now() - interval '7 days') or applied_order_id in (select id from orders where deleted_at < now() - interval '7 days')`).catch(() => {});
+  await q(`delete from orders where deleted_at < now() - interval '7 days'`).catch(() => {});
+  await q(`delete from clients where deleted_at < now() - interval '7 days'`).catch(() => {});
+}
+
 export default async function handler(req, res) {
   try {
     const key = req.query.key || (req.headers.authorization || "").replace(/^Bearer /, "");
@@ -216,18 +251,34 @@ export default async function handler(req, res) {
           .catch(() => q(`select a.* from pz_apartments a join pz_services s on s.client_id = a.client_id where s.pulizie`))
       : q(`select * from pz_apartments where id = $1 and not pulizie_off`, [apartmentId])
           .catch(() => q(`select * from pz_apartments where id = $1`, [apartmentId])));
+    // Clienti nel cestino: i loro calendari non si leggono
+    const gone = new Set((await q(`select id::text as id from clients where deleted_at is not null`).catch(() => [])).map((r) => r.id));
+    for (let i = apts.length - 1; i >= 0; i--) if (gone.has(String(apts[i].client_id))) apts.splice(i, 1);
     let created = 0, cancelled = 0, details = [], ignored = [], cancelSkipped = "";
     const errors = [];
     for (const apt of apts) {
       const r = await syncApartment(apt, settings);
       // Esito dell'ultima lettura, per il CRM (colonna "sync": se non c'è ancora si salta)
-      const syncInfo = { at: new Date().toISOString(), ok: !r.errors.length, error: r.errors.join(" · ").slice(0, 300), created: r.created, links: (apt.ical_links || []).length };
+      const prev = apt.sync || {};
+      const ok = !r.errors.length;
+      // Calendario fermo: dopo 3 letture fallite di fila (circa 1 ora e mezza) avviso a te e all'host, una volta sola
+      const fails = ok ? 0 : (Number(prev.fails) || 0) + 1;
+      let alerted = ok ? false : !!prev.alerted;
+      if (all && fails >= 3 && !alerted) {
+        const txt = `Calendario fermo: ${apt.name} non si aggiorna da ${prev.lastOk ? new Date(prev.lastOk).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Rome" }) : "un po'"}. Le nuove prenotazioni potrebbero non arrivare. Errore: ${r.errors[0] || "sconosciuto"}`;
+        await notify("admin", "calendario", txt, `apt:${apt.id}`).catch(() => {});
+        await notify(`client:${apt.client_id}`, "calendario", `${apt.name}: il calendario delle prenotazioni non risponde. Controlla il link nelle impostazioni dell'appartamento o rigeneralo dal portale.`, `apt:${apt.id}`).catch(() => {});
+        alerted = true;
+      }
+      if (ok && prev.alerted) await notify("admin", "calendario", `Calendario di nuovo a posto: ${apt.name}`, `apt:${apt.id}`).catch(() => {});
+      const syncInfo = { at: new Date().toISOString(), ok, error: r.errors.join(" · ").slice(0, 300), created: r.created, links: (apt.ical_links || []).length, fails, alerted, lastOk: ok ? new Date().toISOString() : prev.lastOk || null };
       await q(`update pz_apartments set sync = $2 where id = $1`, [apt.id, JSON.stringify(syncInfo)]).catch(() => {});
       created += r.created;
       cancelled += r.cancelled;
       r.errors.forEach((e) => errors.push(`${apt.name} · ${e}`));
       if (!all) { details = r.details; ignored = r.ignored || []; cancelSkipped = r.cancelSkipped || ""; }
     }
+    if (all) await dailyJobs().catch((e) => errors.push(`Promemoria/cestino: ${e.message || e}`));
     if (!all && !apts.length) return res.status(404).json({ error: "Appartamento non trovato: salva l'appartamento e riprova" });
     return res.status(200).json({ ok: true, apartments: apts.length, created, cancelled, errors, details, ignored, cancelSkipped });
   } catch (e) {

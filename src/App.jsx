@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef, useLayoutEffect } from "react";
 import CrmApp from "./crm/CrmApp";
-import { WithOnboarding, HelpButton } from "./help/Onboarding";
+import { WithOnboarding, HelpButton, Coach, FirstSteps } from "./help/Onboarding";
+import { DeliveryRoute } from "./route/DeliveryRoute";
+import { useFatture, loadInvoices } from "./fatture/fattureStore";
 import { logChange } from "./crm/audit";
 import {
   Plus,
@@ -27,6 +29,8 @@ import {
   Sparkles,
   BookOpen,
   Search,
+  Phone,
+  MapPin,
 } from "lucide-react";
 import * as api from "./api";
 import BiancheriaRfidScreen, { RfidNavIcon } from "./rfid/BiancheriaRfidScreen.jsx";
@@ -434,6 +438,70 @@ function ClientiListScreen({ clients, orders, onOpen }) {
 }
 
 function ClientDetailScreen({
+  client,
+  catalog,
+  addresses,
+  onBack,
+  onSetPrice,
+  onRemoveItem,
+  onAddNewItem,
+  onUpdateWeight,
+  onDeleteCatalogItem,
+  onDeleteClient,
+  onSetPaymentMethod,
+  onSetDelivery,
+  onAddCredit,
+  onAddAddress,
+  onEditAddress,
+  onDeleteAddress,
+  phone = false,
+}) {
+  if (phone) return <ClientQuickScreen client={client} addresses={addresses} onBack={onBack} />;
+  return <ClientDetailFull {...{ client, catalog, addresses, onBack, onSetPrice, onRemoveItem, onAddNewItem, onUpdateWeight, onDeleteCatalogItem, onDeleteClient, onSetPaymentMethod, onSetDelivery, onAddCredit, onAddAddress, onEditAddress, onDeleteAddress }} />;
+}
+
+// App del telefono (lavanderia): scheda cliente semplice per il lavoro di tutti i giorni.
+// Listino, servizi, kit, pagamento, consegna, credito e fatture si impostano dal CRM sul computer.
+function ClientQuickScreen({ client, addresses, onBack }) {
+  const acc = client.account || {};
+  const tel = String(acc.phone || "").replace(/[^0-9+]/g, "");
+  const maps = (a) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(a)}`;
+  const Quick = ({ href, label, icon }) => (
+    <a href={href} target="_blank" rel="noreferrer" className={`flex-1 flex flex-col items-center gap-1 border border-gray-200 rounded-2xl py-3 text-xs font-semibold ${href ? "text-gray-900" : "text-gray-300 pointer-events-none"}`}>{icon}{label}</a>
+  );
+  return (
+    <div className="px-6 pt-5 pb-8">
+      <ScreenHeader title={client.name} subtitle={client.clientType === "azienda" ? "Azienda" : "Privato"} onBack={onBack} />
+      <div className="flex gap-2 mb-4">
+        <Quick href={tel ? `tel:${tel}` : ""} label="Chiama" icon={<Phone size={18} />} />
+        <Quick href={tel ? `https://wa.me/${tel.replace(/^\+/, "")}` : ""} label="WhatsApp" icon={<MessageSquare size={18} />} />
+        <Quick href={acc.deliveryAddress ? maps(acc.deliveryAddress) : ""} label="Naviga" icon={<MapPin size={18} />} />
+      </div>
+      <div className="border border-gray-200 rounded-2xl p-4 mb-4 text-sm text-gray-600 space-y-1">
+        <div className="font-bold text-gray-900 mb-1">Contatti</div>
+        <div>{acc.email}</div>
+        <div>{acc.phone || "Telefono non indicato"}</div>
+        <div>{acc.deliveryAddress}</div>
+      </div>
+      <div className="text-sm font-bold text-gray-900 mb-2">Strutture</div>
+      {addresses.length === 0 && <p className="text-xs text-gray-400 mb-4">Nessuna struttura.</p>}
+      {addresses.map((a) => (
+        <a key={a.id} href={maps(a.address)} target="_blank" rel="noreferrer" className="block border border-gray-200 rounded-2xl p-3 mb-2">
+          <div className="text-sm font-bold text-gray-900 flex items-center justify-between">{a.label}<MapPin size={15} className="text-gray-400" /></div>
+          <div className="text-xs text-gray-500">{a.address}</div>
+          <div className="text-[11px] text-gray-400">{[a.floor && `Piano ${a.floor}`, a.unit && `Int. ${a.unit}`, a.intercom && `Citofono ${a.intercom}`].filter(Boolean).join(" · ")}{a.notes ? ` · ${a.notes}` : ""}</div>
+        </a>
+      ))}
+      <div className="rounded-2xl p-4 mt-4 text-sm" style={{ background: "#FFE3EC" }}>
+        <div className="font-bold text-gray-900">Impostazioni nel CRM</div>
+        <p className="text-xs text-gray-700 mt-1">Listino, servizi (pulizie, guida, kit), pagamento, consegna, credito, fatture e nuove strutture si modificano dal CRM sul computer.</p>
+        <a href="/crm" target="_blank" rel="noreferrer" className="inline-block mt-2 text-xs font-bold bg-gray-900 text-white rounded-full px-3 py-1.5">Apri il CRM</a>
+      </div>
+    </div>
+  );
+}
+
+function ClientDetailFull({
   client,
   catalog,
   addresses,
@@ -2450,6 +2518,12 @@ function ArchivioScreen({ orders, clients, onBack, onOpenDetail }) {
 // Vista "Giorno": consegne da fare e fatte in un giorno, senza prezzi (diventerà la vista autista)
 function DeliveryDayView({ orders, clients, onMarkDelivered, onOpenDetail }) {
   const [day, setDay] = useState(isoToday());
+  const [asRoute, setAsRoute] = useState(false);
+  const pzState = usePulizie();
+  const fs = useFatture();
+  useEffect(() => { loadInvoices(); }, []);
+  const co = fs.company || {};
+  const startAddr = [co.indirizzo, [co.cap, co.comune].filter(Boolean).join(" "), co.provincia].filter(Boolean).join(", ");
   // Indirizzo e pezzi si aprono solo su richiesta, così la lista resta corta
   const [openIds, setOpenIds] = useState({});
   const today = isoToday();
@@ -2509,10 +2583,20 @@ function DeliveryDayView({ orders, clients, onMarkDelivered, onOpenDetail }) {
         )}
       </div>
 
+      {daFare > 1 && (
+        <div className="flex bg-gray-100 rounded-full p-1 mb-3">
+          {[[false, "Per orario"], [true, "Giro ottimizzato"]].map(([v, l]) => (
+            <button key={l} onClick={() => setAsRoute(v)} className={`flex-1 rounded-full py-1.5 text-xs font-semibold ${asRoute === v ? "bg-gray-900 text-white" : "text-gray-600"}`}>{l}</button>
+          ))}
+        </div>
+      )}
+      {asRoute && daFare > 1 && (
+        <DeliveryRoute orders={dayOrders} apartments={pzState.apartments} start={startAddr || null} startLabel={startAddr || "Lavanderia"} clientName={clientName} onDelivered={onMarkDelivered} onOpen={(o) => onOpenDetail && onOpenDetail(o.id)} />
+      )}
       {dayOrders.length === 0 && (
         <p className="text-gray-400 text-sm py-8 text-center">Nessuna consegna in questo giorno.</p>
       )}
-      {dayOrders.map((o) => {
+      {!(asRoute && daFare > 1) && dayOrders.map((o) => {
         const done = o.status === "consegnato";
         const extra = [
           o.addressFloor && `Piano ${o.addressFloor}`,
@@ -4100,6 +4184,7 @@ function LavanderiaView({ data, actions }) {
     const client = data.clients.find((c) => c.id === clientDetailId);
     content = client ? (
       <ClientDetailScreen
+        phone
         client={client}
         catalog={data.catalog}
         addresses={(data.addresses || []).filter((a) => a.clientId === client.id)}
@@ -4291,7 +4376,7 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
           />
         ) : (
           <>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2" data-tour="consegna-presso">
               <span className="text-[11px] font-semibold text-gray-500 shrink-0">Consegna presso</span>
               <select
                 value={selectedAddressId || ""}
@@ -4316,7 +4401,7 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
         )}
       </div>
 
-      <div className="px-6 flex gap-1 border-b border-gray-100 overflow-x-auto no-scrollbar">
+      <div className="px-6 flex gap-1 border-b border-gray-100 overflow-x-auto no-scrollbar" data-tour="categorie">
         {categories.map((c) => (
           <button
             key={c}
@@ -4332,14 +4417,22 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
       </div>
 
       <div className="flex-1 overflow-y-auto px-6 py-3">
-        {items.map((item) => (
-          <OrderItemRow
-            key={item.id}
-            item={item}
-            price={client.pricing[item.id]}
-            qty={qty[item.id] || 0}
-            onChange={(n) => setItemQtyTo(item.id, n)}
-          />
+        <Coach id="nuovo-ordine" steps={[
+          { target: "consegna-presso", title: "1. Dove consegniamo", text: "Scegli la struttura. Con + ne aggiungi una nuova." },
+          { target: "categorie", title: "2. Scegli i capi", text: "Passa da una categoria all'altra: lenzuola, asciugamani…" },
+          { target: "primo-capo", title: "3. Quanti pezzi", text: "Tocca + per aggiungere pezzi. Il prezzo è quello del tuo listino." },
+          { target: "quando", title: "4. Quando", text: "Indica uno o più giorni e orari che vanno bene: la lavanderia sceglie e ti avvisa." },
+          { target: "invia", title: "5. Invia", text: "Controlla il totale e invia l'ordine. Potrai seguirlo dalla Home." },
+        ]} />
+        {items.map((item, idx) => (
+          <div key={item.id} data-tour={idx === 0 ? "primo-capo" : undefined}>
+            <OrderItemRow
+              item={item}
+              price={client.pricing[item.id]}
+              qty={qty[item.id] || 0}
+              onChange={(n) => setItemQtyTo(item.id, n)}
+            />
+          </div>
         ))}
 
         <div className="border border-gray-200 rounded-2xl overflow-hidden mb-4">
@@ -4374,7 +4467,7 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
           )}
         </div>
 
-        <div className="mt-2 mb-4">
+        <div className="mt-2 mb-4" data-tour="quando">
           <div className="font-bold text-gray-900 mb-1">Quando preferisci la consegna?</div>
           <p className="text-xs text-gray-400 mb-3">
             Indica una o più fasce orarie possibili (9:00–14:00), con almeno 24 ore di anticipo. La
@@ -4560,7 +4653,7 @@ function NewOrderScreen({ client, catalog, lastOrder, addresses, onAddAddress, o
             {submitError}
           </div>
         )}
-        <button
+        <button data-tour="invia"
           disabled={
             itemCount === 0 || hasInvalidSlot || validSlots.length === 0 || submitting || !selectedAddressId
           }
@@ -5950,6 +6043,7 @@ function AddressList({ addresses, onAdd, onEdit, onDelete, addLabel = "+ Aggiung
         />
       ) : (
         <button
+          data-tour="add-struttura"
           onClick={() => setAdding(true)}
           className="w-full border border-dashed border-gray-300 text-gray-700 rounded-xl py-2.5 text-sm font-semibold"
         >
@@ -5969,6 +6063,7 @@ function AddressesScreen({ client, addresses, onBack, onAdd, onEdit, onDelete })
           Non hai ancora salvato nessuna struttura. Aggiungine una per poter creare un ordine.
         </p>
       )}
+      <Coach id="strutture" steps={[{ target: "add-struttura", title: "Aggiungi le tue strutture", text: "Una per ogni appartamento o sede: nome, indirizzo, piano, interno e citofono. Servono a chi consegna e alle addette." }]} />
       <AddressList
         addresses={addresses}
         onAdd={(fields) => onAdd(client.id, fields)}
@@ -6742,7 +6837,7 @@ function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
         <div className="flex items-center justify-between mb-1">
           <h2 className="text-2xl font-bold text-gray-900">Ciao, {client.name}! 👋</h2>
           <div className="flex items-center gap-3 shrink-0">
-            {onHelp && <HelpButton onClick={onHelp} />}
+            {onHelp && <span data-tour="aiuto"><HelpButton onClick={onHelp} /></span>}
             <button
               onClick={() => setSubScreen("profilo")}
               className="text-xs font-semibold text-gray-400 flex items-center gap-1"
@@ -6764,8 +6859,20 @@ function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
           <Home size={13} /> Le mie strutture ({(data.addresses || []).filter((a) => a.clientId === client.id).length})
         </button>
         <p className="text-gray-500 mt-1 mb-5">Gestisci i tuoi ordini di biancheria</p>
+        <FirstSteps steps={[
+          { key: "strutture", title: "Aggiungi le tue strutture", text: "Indirizzo, piano e citofono di ogni appartamento", done: myAddresses.length > 0, go: () => setSubScreen("addresses") },
+          { key: "ordine", title: "Fai il primo ordine", text: "Scegli i capi e quando consegnarli", done: myOrders.length > 0, go: () => setSubScreen("newOrder") },
+          extra.pulizie && shown.pulizie !== false && { key: "calendario", title: "Collega il calendario delle prenotazioni", text: "Così le pulizie si creano da sole", done: pulizieState.apartments.some((a) => a.clientId === client.id && a.icalLinks.length > 0), go: () => setTab("pulizie") },
+          extra.guida && shown.guida !== false && { key: "guida", title: "Prepara la guida per gli ospiti", text: "Wi-Fi, arrivo e consigli in una pagina", done: pulizieState.apartments.some((a) => a.clientId === client.id && ((pulizieState.guides[a.id] || {}).sections || []).length > 0), go: () => setTab("guida") },
+        ]} />
+        <Coach id="home" steps={[
+          { target: "primi-passi", title: "Da dove iniziare", text: "Segui questi passi: ognuno ti porta nel posto giusto e ti spiega cosa fare." },
+          { target: "nuovo-ordine", title: "Nuovo ordine", text: "Da qui ordini la biancheria quando vuoi." },
+          { target: "aiuto", title: "Aiuto", text: "Se hai un dubbio tocca ?: trovi la guida e le domande frequenti." },
+        ]} />
 
         <button
+          data-tour="nuovo-ordine"
           onClick={() => setSubScreen("newOrder")}
           className="w-full bg-gray-900 text-white rounded-xl py-3.5 font-bold flex items-center justify-center gap-2 mb-5"
         >
@@ -6824,7 +6931,7 @@ function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
   );
 }
 
-function ClienteView({ data, client, actions }) {
+function ClienteView({ data, client, actions, preview }) {
   const needsProfile =
     !client.account.phone ||
     !client.account.deliveryAddress ||
@@ -6843,18 +6950,18 @@ function ClienteView({ data, client, actions }) {
     return <WaitingActivationScreen clientName={client.name} onLogout={actions.logout} />;
   }
 
-  return <ClienteHome data={data} client={client} actions={actions} />;
+  return <ClienteHome data={data} client={client} actions={actions} preview={preview} />;
 }
 
 // Cliente: tutorial al primo accesso e Aiuto (rivedi tutorial, domande frequenti)
-function ClienteHome({ data, client, actions }) {
+function ClienteHome({ data, client, actions, preview }) {
   const pz = usePulizie();
   const sv = pz.services[client.id] || {};
   const shown = { biancheria: true, riepilogo: true, pulizie: true, guida: true, ...(sv.sections || {}) };
   const sections = { biancheria: shown.biancheria !== false, riepilogo: shown.riepilogo !== false, pulizie: !!sv.pulizie && shown.pulizie !== false, guida: !!sv.guida && shown.guida !== false };
   const contact = useRef(null);
   return (
-    <WithOnboarding uid={client.userId || `client-${client.id}`} kind="host" sections={sections} name={client.name} onContact={() => contact.current && contact.current()}>
+    <WithOnboarding off={preview} uid={client.userId || `client-${client.id}`} kind="host" sections={sections} name={client.name} onContact={() => contact.current && contact.current()}>
       {({ openHelp }) => <ClienteDashboard data={data} client={client} actions={actions} onHelp={openHelp} contactRef={contact} />}
     </WithOnboarding>
   );
@@ -6958,6 +7065,11 @@ function MainApp({ crm = false }) {
     },
     deleteCatalogItem: async (itemId) => {
       const res = await api.deleteCatalogItem(itemId);
+      await refresh();
+      return res;
+    },
+    restoreItem: async (table, id) => {
+      const res = await api.restoreItem(table, id);
       await refresh();
       return res;
     },
@@ -7263,6 +7375,17 @@ function MainApp({ crm = false }) {
   }
 
   const client = !data.isStaff ? data.clients.find((c) => c.userId === authUser.id) : null;
+  // Cliente messo nel cestino dalla lavanderia: account sospeso
+  if (!data.isStaff && !client && ((data.trash || {}).clients || []).some((c) => c.userId === authUser.id)) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center p-8 text-center bg-gray-50">
+        <img src="/logo.png" alt="LavaBNB" className="h-10 mb-4" />
+        <div className="font-bold text-gray-900 mb-1">Account non attivo</div>
+        <p className="text-sm text-gray-500 mb-4 max-w-xs">Il tuo account è stato sospeso dalla lavanderia. Contattala per riattivarlo.</p>
+        <button onClick={actions.logout} className="bg-gray-900 text-white rounded-xl px-4 py-2 text-sm font-bold">Esci</button>
+      </div>
+    );
+  }
 
   if (crmOn) {
     if (!data.isStaff) {
@@ -7277,6 +7400,32 @@ function MainApp({ crm = false }) {
     }
     // "Vedi come": le schermate vere dell'app, con i dati veri
     const renderAs = (kind, id, opts = {}) => {
+      if (kind === "cliente-completo") {
+        const c = data.clients.find((x) => String(x.id) === String(id));
+        if (!c) return null;
+        return (
+          <div className="flex-1 overflow-y-auto">
+            <ClientDetailScreen
+              client={c}
+              catalog={data.catalog}
+              addresses={(data.addresses || []).filter((a) => a.clientId === c.id)}
+              onBack={() => opts.onDone && opts.onDone(false)}
+              onSetPrice={actions.setClientPrice}
+              onRemoveItem={actions.removeClientItem}
+              onAddNewItem={actions.addCatalogItemForClient}
+              onUpdateWeight={actions.updateCatalogItemWeight}
+              onDeleteCatalogItem={actions.deleteCatalogItem}
+              onDeleteClient={(cid) => { actions.deleteClient(cid); if (opts.onDone) opts.onDone(true); }}
+              onSetPaymentMethod={actions.setClientPaymentMethod}
+              onSetDelivery={actions.setClientDelivery}
+              onAddAddress={actions.createAddress}
+              onEditAddress={actions.updateAddress}
+              onDeleteAddress={actions.deleteAddress}
+              onAddCredit={(clientId, amount, note) => actions.createReturn({ clientId, orderId: null, itemName: "Credito manuale", qty: 1, amount, reason: "altro", note })}
+            />
+          </div>
+        );
+      }
       if (kind === "nuovo-ordine") {
         return (
           <div className="flex-1 overflow-y-auto">
@@ -7299,7 +7448,7 @@ function MainApp({ crm = false }) {
       }
       if (kind === "host") {
         const c = data.clients.find((x) => String(x.id) === String(id));
-        return c ? <div className="flex-1 overflow-hidden flex flex-col"><ClienteView data={data} client={c} actions={actions} /></div> : null;
+        return c ? <div className="flex-1 overflow-hidden flex flex-col"><ClienteView data={data} client={c} actions={actions} preview /></div> : null;
       }
       if (kind === "addetta") return <div className="flex-1 overflow-hidden flex flex-col"><AddettaView cleanerId={id} onLogout={() => {}} /></div>;
       if (kind === "ospite") return <div className="flex-1 overflow-hidden flex flex-col"><div className="flex-1 overflow-y-auto"><GuidaOspiteView apartmentId={id} /></div></div>;

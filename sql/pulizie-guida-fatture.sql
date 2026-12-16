@@ -51,11 +51,13 @@ create table if not exists pz_cleaners (
 
 -- (aggiornamento dic 2026) addetta di un host (null = addetta della lavanderia)
 alter table pz_cleaners add column if not exists owner_client_id text;
+-- (aggiornamento dic 2026) addetta eliminata = archiviata: non entra più, ma si può ripristinare con tutto il suo storico
+alter table pz_cleaners add column if not exists archived_at timestamptz;
 
 -- Addetta collegata all'utente attuale
 create or replace function pz_my_cleaner_id() returns text
 language sql stable security definer set search_path = public as $$
-  select id from pz_cleaners where user_id = auth.user_id() limit 1;
+  select id from pz_cleaners where user_id = auth.user_id() and archived_at is null limit 1;
 $$;
 
 create table if not exists pz_apartments (
@@ -213,6 +215,13 @@ create table if not exists pz_audit (
 );
 create index if not exists pz_audit_created on pz_audit(created_at desc);
 
+-- (aggiornamento dic 2026) tutorial già visto: una riga per account ({"host": "2026-12-16T…", "addetta": …})
+create table if not exists pz_onboarding (
+  user_id text primary key default auth.user_id(),
+  seen jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
 create table if not exists pz_requests (
   id text primary key default gen_random_uuid()::text,
   apartment_id text not null references pz_apartments(id) on delete cascade,
@@ -311,7 +320,7 @@ begin
     return jsonb_build_object('ok', false, 'error', 'Email dell''account non trovata');
   end if;
   update pz_cleaners set user_id = auth.user_id()
-   where lower(email) = v_email and (user_id is null or user_id = auth.user_id())
+   where lower(email) = v_email and (user_id is null or user_id = auth.user_id()) and archived_at is null
    returning id into v_id;
   if v_id is null then
     return jsonb_build_object('ok', false, 'error', 'Questa email non è abilitata come addetta: chiedi alla lavanderia');
@@ -358,7 +367,7 @@ begin
     end if;
   end if;
   update pz_cleaners set user_id = auth.user_id()
-   where lower(email) = v_email and user_id is null
+   where lower(email) = v_email and user_id is null and archived_at is null
    returning id into v_cleaner;
   return jsonb_build_object('ok', true, 'clientId', v_client, 'cleanerId', v_cleaner);
 end;
@@ -388,7 +397,7 @@ do $$
 declare t text;
 begin
   foreach t in array array['pz_settings','pz_services','pz_cleaners','pz_apartments','pz_cleanings','pz_reviews',
-    'pz_hour_adjustments','pz_payslips','pz_notifications','pz_guides','pz_requests','pz_company','pz_invoices','pz_kit_events','pz_audit']
+    'pz_hour_adjustments','pz_payslips','pz_notifications','pz_guides','pz_requests','pz_company','pz_invoices','pz_kit_events','pz_audit','pz_onboarding']
   loop
     execute format('alter table %I enable row level security', t);
     execute format('grant select, insert, update, delete on %I to authenticated', t);
@@ -510,6 +519,9 @@ create policy pz_kit_staff on pz_kit_events for all to authenticated using (pz_i
 -- Registro modifiche: chiunque collegato scrive le proprie modifiche, solo la lavanderia lo legge e lo aggiorna
 create policy pz_audit_insert on pz_audit for insert to authenticated with check (user_id = auth.user_id());
 create policy pz_audit_staff on pz_audit for all to authenticated using (pz_is_staff()) with check (pz_is_staff());
+
+-- Tutorial: ognuno legge e scrive solo il proprio
+create policy pz_onboarding_self on pz_onboarding for all to authenticated using (user_id = auth.user_id()) with check (user_id = auth.user_id());
 
 -- Dati aziendali e fatture: solo la lavanderia
 create policy pz_company_staff on pz_company for all to authenticated using (pz_is_staff()) with check (pz_is_staff());

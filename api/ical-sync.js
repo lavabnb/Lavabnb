@@ -89,7 +89,9 @@ async function pickCleaner(settings, apt, date, time) {
   const busy = (id) => day.some((c) => c.time === time && (c.cleaner_id === id || (c.helpers || []).some((h) => h.cleanerId === id)));
   if (apt.preferred_cleaner_id && !busy(apt.preferred_cleaner_id)) return { cleanerId: apt.preferred_cleaner_id, assignedBy: "preferita" };
   // Solo le addette giuste: quelle dell'host se le gestisce lui, altrimenti quelle della lavanderia
-  const all = await q(`select id, owner_client_id from pz_cleaners`).catch(() => q(`select id from pz_cleaners`));
+  const all = await q(`select id, owner_client_id from pz_cleaners where archived_at is null`)
+    .catch(() => q(`select id, owner_client_id from pz_cleaners`))
+    .catch(() => q(`select id from pz_cleaners`));
   const cleaners = all.filter((c) => (mode === "host" ? String(c.owner_client_id || "") === String(apt.client_id) : !c.owner_client_id));
   const load = (id) => day.filter((c) => c.cleaner_id === id).length;
   const free = cleaners.filter((c) => !busy(c.id)).sort((a, b) => load(a.id) - load(b.id));
@@ -146,7 +148,7 @@ async function syncApartment(apt, settings) {
         await q(`update pz_cleanings set status = $2, source = $3 where id = $1`, [old.id, old.cleaner_id ? "assegnata" : "da_assegnare", sources[date]]);
         created++;
         if (old.cleaner_id) await notify(`cleaner:${old.cleaner_id}`, "turno", `Pulizia di nuovo in programma: ${apt.name}, ${short(date)}`, `cleaning:${old.id}`);
-        else await notify("admin", "assegnare", `Pulizia da assegnare: ${apt.name}, ${short(date)}`);
+        else await notify("admin", "assegnare", `Pulizia da assegnare: ${apt.name}, ${short(date)}`, `cleaning:${old.id}`);
       }
       continue;
     }
@@ -174,7 +176,7 @@ async function syncApartment(apt, settings) {
     if (!ins.length) continue;
     created++;
     if (cleanerId) await notify(`cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${short(date)}`, `cleaning:${ins[0].id}`);
-    else await notify("admin", "assegnare", `Pulizia da assegnare: ${apt.name}, ${short(date)}`);
+    else await notify("admin", "assegnare", `Pulizia da assegnare: ${apt.name}, ${short(date)}`, `cleaning:${ins[0].id}`);
   }
   // Chi arriva dopo ogni pulizia: ospiti da preparare, data di arrivo e notti. Se cambia (prenotazione arrivata
   // prima del previsto o ospiti diversi) si avvisano host, addette e lavanderia.

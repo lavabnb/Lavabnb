@@ -12,6 +12,9 @@ export const hasSchemaV3 = () => schemaV3;
 let schemaV4 = false;
 // Aggiornamento "CRM": pz_services.sections
 let schemaV5 = false;
+// Addette archiviate invece che cancellate (si possono ripristinare)
+let schemaArchive = false;
+export const canArchive = () => schemaArchive;
 const num = (v) => (v != null && v !== "" && !isNaN(Number(v)) ? Number(v) : v);
 const time5 = (t) => (t ? String(t).slice(0, 5) : t);
 
@@ -101,12 +104,18 @@ export async function loadAll() {
   const [p4a, p4b] = await Promise.all([neon.from("pz_services").select("mode").limit(1), neon.from("pz_cleaners").select("owner_client_id").limit(1)]);
   schemaV4 = !p4a.error && !p4b.error;
   schemaV5 = !(await neon.from("pz_services").select("sections").limit(1)).error;
+  schemaArchive = !(await neon.from("pz_cleaners").select("archived_at").limit(1)).error;
   const firstError = [who, settings, services, cleaners, apartments, cleanings].find((r) => r.error);
   if (firstError) {
     const msg = firstError.error.message || "";
     const missing = /does not exist|not found|schema cache/i.test(msg);
     return { ok: false, setupNeeded: missing, error: msg };
   }
+  // Addette archiviate: fuori dall'app, con le loro valutazioni, ore extra e buste paga (restano nel database)
+  const allCleaners = cleaners.data || [];
+  const archived = allCleaners.filter((r) => r.archived_at);
+  const archivedIds = new Set(archived.map((r) => r.id));
+  const active = (rows) => (rows || []).filter((r) => !archivedIds.has(r.cleaner_id));
   const svc = {};
   (services.data || []).forEach((r) => { svc[r.client_id] = { pulizie: r.pulizie, guida: r.guida, kit: r.kit && Object.keys(r.kit).length ? r.kit : null, mode: r.mode || "lavanderia", sections: r.sections && Object.keys(r.sections).length ? r.sections : null }; });
   const gd = {};
@@ -120,12 +129,13 @@ export async function loadAll() {
     data: {
       settings: (settings.data && settings.data[0] && settings.data[0].data) || {},
       services: svc,
-      cleaners: (cleaners.data || []).map(fromDb.cleaners),
+      cleaners: allCleaners.filter((r) => !r.archived_at).map(fromDb.cleaners),
+      archivedCleaners: archived.map((r) => ({ ...fromDb.cleaners(r), archivedAt: r.archived_at })),
       apartments: (apartments.data || []).map(fromDb.apartments),
       cleanings: (cleanings.data || []).map(fromDb.cleanings),
-      reviews: (reviews.data || []).map(fromDb.reviews),
-      hourAdjustments: (hours.data || []).map(fromDb.hourAdjustments),
-      payslips: (payslips.data || []).map(fromDb.payslips),
+      reviews: active(reviews.data).map(fromDb.reviews),
+      hourAdjustments: active(hours.data).map(fromDb.hourAdjustments),
+      payslips: active(payslips.data).map(fromDb.payslips),
       notifications: (notifs.data || []).map(fromDb.notifications),
       guides: gd,
       requests: (requests.data || []).map(fromDb.requests),
@@ -211,4 +221,10 @@ export async function callApi(path, body) {
   } catch (e) {
     return { ok: false, error: e.message || String(e) };
   }
+}
+
+// Archivia o ripristina un'addetta (archived_at)
+export async function setCleanerArchived(id, archived) {
+  const { error } = await neon.from("pz_cleaners").update({ archived_at: archived ? new Date().toISOString() : null }).eq("id", id);
+  return error || null;
 }

@@ -37,7 +37,7 @@ function createCleaning(s, apt, date, time, source, note) {
   const id = nextId("c");
   let n = { ...s, cleanings: [...s.cleanings, { id, apartmentId: apt.id, date, time, source, note, cleanerId, assignedBy, helpers: [], status: cleanerId ? "assegnata" : "da_assegnare", checklist: {} }] };
   if (cleanerId) n = withNotify(n, `cleaner:${cleanerId}`, "turno", `Nuova pulizia assegnata: ${apt.name}, ${date.split("-").reverse().slice(0, 2).join("/")}`, `cleaning:${id}`);
-  else n = withNotify(n, "admin", "assegnare", `Pulizia da assegnare: ${apt.name}`);
+  else n = withNotify(n, "admin", "assegnare", `Pulizia da assegnare: ${apt.name}, ${date.split("-").reverse().slice(0, 2).join("/")}`, `cleaning:${id}`);
   return n;
 }
 // Se c'è un channel manager, è l'unica fonte: gli altri link vengono ignorati
@@ -84,6 +84,7 @@ function demoState() {
     { id: "n-4", to: "admin", kind: "fatta", ref: "cleaning:c-4", text: "App. Mestre: straordinario di 45 min e danni segnalati", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
     { id: "n-8", to: "client:1", kind: "prenotazione", ref: "cleaning:c-10", text: "App. Mestre pulizia domani: nuova prenotazione prima del previsto · arrivo dopodomani, 4 ospiti per 2 notti", date: new Date().toISOString(), read: false },
     { id: "n-9", to: "admin", kind: "prenotazione", ref: "cleaning:c-10", text: "App. Mestre pulizia domani: nuova prenotazione prima del previsto · arrivo dopodomani, 4 ospiti per 2 notti", date: new Date().toISOString(), read: false },
+    { id: "n-10", to: "admin", kind: "assegnare", text: "Pulizia da assegnare: App. Mestre", date: new Date(Date.now() - 36e5).toISOString(), read: false },
     { id: "n-6", to: "admin", kind: "conferma", ref: "cleaning:c-11", text: "App. Mira: data bloccata, la pulizia va fatta?", date: new Date().toISOString(), read: false },
     { id: "n-7", to: "client:1", kind: "conferma", ref: "cleaning:c-11", text: "App. Mira: data bloccata, la pulizia va fatta?", date: new Date().toISOString(), read: false },
     { id: "n-5", to: "client:1", kind: "segnalazione", ref: "cleaning:c-4", text: "App. Mestre: straordinario di 45 min e danni segnalati", date: new Date(Date.now() - 864e5 * 2).toISOString(), read: false },
@@ -207,6 +208,7 @@ function emptyState() {
     payslips: [],
     notifications: [],
     cleaners: [],
+    archivedCleaners: [],
     apartments: [],
     cleanings: [],
     checklist: [
@@ -234,15 +236,26 @@ export function loadDemoData() {
 // vengono salvate su Neon, quelle tolte vengono cancellate.
 let persistOn = false;
 const timers = {};
+// Righe tolte dallo stato che però NON vanno cancellate dal database (addetta archiviata)
+const keepInDb = new Set();
+// Salvataggi in corso: finché ce ne sono, l'aggiornamento automatico non ricarica i dati
+// (prima poteva ricaricare dati vecchi e far "ricomparire" una modifica appena fatta)
+let inflight = 0;
+let writeSeq = 0;
 function later(key, fn, ms = 0) {
   clearTimeout(timers[key]);
+  writeSeq++;
   timers[key] = setTimeout(async () => {
     delete timers[key];
+    inflight++;
     try {
       const err = await fn();
       if (err) reportSaveError(err);
     } catch (e) {
       reportSaveError(e);
+    } finally {
+      inflight--;
+      writeSeq++;
     }
   }, ms);
 }
@@ -275,7 +288,7 @@ function syncDiff(old, neu) {
         }, DEBOUNCE[c] || 0);
       }
     });
-    const removed = [...before.keys()].filter((id) => !nowIds.has(id));
+    const removed = [...before.keys()].filter((id) => !nowIds.has(id) && !keepInDb.delete(`${c}:${id}`));
     if (removed.length) later(`${c}:del:${removed.join(",")}`, () => db.deleteRows(c, removed));
   });
   if (old.services !== neu.services) {
@@ -310,9 +323,17 @@ export async function loadFromDb() {
   return res;
 }
 // Ricarica dal database solo se non ci sono salvataggi in corso
-export function refreshIfIdle() {
-  if (!persistOn || Object.keys(timers).length) return;
-  loadFromDb();
+export async function refreshIfIdle() {
+  if (!persistOn || inflight || Object.keys(timers).length) return;
+  const seq = writeSeq;
+  const res = await db.loadAll();
+  // nel frattempo è stata fatta una modifica: questi dati sono già vecchi, si scartano
+  if (!res.ok || seq !== writeSeq || inflight || Object.keys(timers).length) return;
+  state = {
+    ...emptyState(), ...res.data, settings: { ...emptyState().settings, ...res.data.settings }, me: res.who, loaded: true,
+    needsSqlUpdate: !res.schemaV2, needsSqlV3: !res.schemaV3, needsSqlV4: !res.schemaV4,
+  };
+  emit();
 }
 export function resetStore() {
   persistOn = false;
@@ -386,28 +407,86 @@ export function removeOwnCleaner(cleanerId) {
   }));
 }
 // La lavanderia elimina un'addetta: le pulizie in programma tornano da assegnare, quelle fatte tengono il suo nome.
-// Nel database si cancellano anche le sue valutazioni, ore extra e buste paga (collegate all'addetta).
+// Con il database aggiornato l'addetta viene ARCHIVIATA: non entra più nell'app e sparisce dagli elenchi,
+// ma valutazioni, ore extra e buste paga restano nel database e si può ripristinare (restoreCleaner).
+// Restituisce cosa è cambiato, per poterlo rimettere com'era.
 export function deleteCleaner(cleanerId) {
-  update((s) => {
-    const cl = s.cleaners.find((c) => c.id === cleanerId);
-    if (!cl) return s;
-    return {
+  const cl = state.cleaners.find((c) => c.id === cleanerId);
+  if (!cl) return null;
+  const snap = {
+    cleaner: cl,
+    assigned: state.cleanings.filter((c) => c.cleanerId === cleanerId && !["fatta", "annullata"].includes(c.status)).map((c) => c.id),
+    done: state.cleanings.filter((c) => c.cleanerId === cleanerId && ["fatta", "annullata"].includes(c.status)).map((c) => c.id),
+    preferred: state.apartments.filter((a) => a.preferredCleanerId === cleanerId).map((a) => a.id),
+    archived: !!(state.demo || db.canArchive()),
+  };
+  const rest = {
+    reviews: state.reviews.filter((r) => r.cleanerId === cleanerId),
+    hourAdjustments: state.hourAdjustments.filter((h) => h.cleanerId === cleanerId),
+    payslips: (state.payslips || []).filter((p) => p.cleanerId === cleanerId),
+  };
+  if (snap.archived && !state.demo) {
+    // non cancellare queste righe: l'addetta viene solo archiviata
+    keepInDb.add(`cleaners:${cleanerId}`);
+    Object.entries(rest).forEach(([k, rows]) => rows.forEach((r) => keepInDb.add(`${k}:${r.id}`)));
+    later(`archive:${cleanerId}`, () => db.setCleanerArchived(cleanerId, true));
+  }
+  update((s) => ({
+    ...s,
+    cleaners: s.cleaners.filter((c) => c.id !== cleanerId),
+    archivedCleaners: snap.archived ? [{ ...cl, archivedAt: new Date().toISOString(), _rest: rest }, ...(s.archivedCleaners || [])] : s.archivedCleaners,
+    apartments: s.apartments.map((a) => (a.preferredCleanerId === cleanerId ? { ...a, preferredCleanerId: null } : a)),
+    cleanings: s.cleanings.map((c) => {
+      let n = c;
+      if ((c.helpers || []).some((h) => h.cleanerId === cleanerId)) n = { ...n, helpers: c.helpers.filter((h) => h.cleanerId !== cleanerId) };
+      if (c.cleanerId !== cleanerId) return n;
+      if (c.status === "fatta") return { ...n, cleanerId: null, report: { ...(c.report || {}), doneBy: (c.report || {}).doneBy || cl.name } };
+      if (c.status === "annullata") return { ...n, cleanerId: null };
+      return { ...n, cleanerId: null, assignedBy: null, status: c.status === "da_confermare" ? c.status : "da_assegnare" };
+    }),
+    reviews: s.reviews.filter((r) => r.cleanerId !== cleanerId),
+    hourAdjustments: s.hourAdjustments.filter((h) => h.cleanerId !== cleanerId),
+    payslips: (s.payslips || []).filter((p) => p.cleanerId !== cleanerId),
+  }));
+  return snap;
+}
+// Ripristina un'addetta archiviata e rimette com'erano le pulizie ancora libere e gli appartamenti preferiti
+export async function restoreCleaner(cleanerId, snap = {}) {
+  const arch = (state.archivedCleaners || []).find((c) => c.id === cleanerId);
+  if (!state.demo) {
+    const err = await db.setCleanerArchived(cleanerId, false);
+    if (err) return { ok: false, error: "Non ho potuto ripristinare l'addetta: " + (err.message || err) };
+    await loadFromDb();
+  } else if (arch) {
+    const { _rest = {}, archivedAt, ...cl } = arch;
+    update((s) => ({
       ...s,
-      cleaners: s.cleaners.filter((c) => c.id !== cleanerId),
-      apartments: s.apartments.map((a) => (a.preferredCleanerId === cleanerId ? { ...a, preferredCleanerId: null } : a)),
-      cleanings: s.cleanings.map((c) => {
-        let n = c;
-        if ((c.helpers || []).some((h) => h.cleanerId === cleanerId)) n = { ...n, helpers: c.helpers.filter((h) => h.cleanerId !== cleanerId) };
-        if (c.cleanerId !== cleanerId) return n;
-        if (c.status === "fatta") return { ...n, cleanerId: null, report: { ...(c.report || {}), doneBy: (c.report || {}).doneBy || cl.name } };
-        if (c.status === "annullata") return { ...n, cleanerId: null };
-        return { ...n, cleanerId: null, assignedBy: null, status: c.status === "da_confermare" ? c.status : "da_assegnare" };
-      }),
-      reviews: s.reviews.filter((r) => r.cleanerId !== cleanerId),
-      hourAdjustments: s.hourAdjustments.filter((h) => h.cleanerId !== cleanerId),
-      payslips: (s.payslips || []).filter((p) => p.cleanerId !== cleanerId),
-    };
+      cleaners: [...s.cleaners, cl],
+      archivedCleaners: (s.archivedCleaners || []).filter((c) => c.id !== cleanerId),
+      reviews: [...s.reviews, ...(_rest.reviews || [])],
+      hourAdjustments: [...s.hourAdjustments, ...(_rest.hourAdjustments || [])],
+      payslips: [...(s.payslips || []), ...(_rest.payslips || [])],
+    }));
+  }
+  if (!state.cleaners.some((c) => c.id === cleanerId)) return { ok: false, error: "Addetta non trovata tra quelle archiviate" };
+  let back = 0;
+  const keepStatus = new Set();
+  (snap.assigned || []).forEach((id) => {
+    const c = state.cleanings.find((x) => x.id === id);
+    if (!c || c.cleanerId) return; // nel frattempo l'ha presa un'altra addetta: resta così
+    if (c.status === "da_assegnare") { assignCleaner(id, cleanerId); back++; }
+    else if (c.status === "da_confermare") { keepStatus.add(id); back++; }
   });
+  const done = new Set([...(snap.done || []), ...keepStatus]);
+  const prefs = new Set(snap.preferred || []);
+  if (done.size || prefs.size) {
+    update((s) => ({
+      ...s,
+      cleanings: s.cleanings.map((c) => (done.has(c.id) && !c.cleanerId ? { ...c, cleanerId } : c)),
+      apartments: s.apartments.map((a) => (prefs.has(a.id) && !a.preferredCleanerId ? { ...a, preferredCleanerId: cleanerId } : a)),
+    }));
+  }
+  return { ok: true, reassigned: back };
 }
 // Compenso concordato dall'host con la sua addetta (pulizie gestite dall'host)
 export function cleanerPayOf(apt) { const v = Number(apt?.info?.cleanerPay); return v > 0 ? v : null; }

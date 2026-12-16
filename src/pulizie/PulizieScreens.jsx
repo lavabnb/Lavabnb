@@ -6,6 +6,7 @@ import {
   AlertTriangle, LocateFixed, Package, Minus, MessageSquare,
 } from "lucide-react";
 import * as P from "./pulizieStore";
+import { logChange } from "../crm/audit";
 import { qrSvg } from "./qr";
 
 // ---------- helper ----------
@@ -712,12 +713,12 @@ function DeleteCleaner({ cleaner, onDone }) {
         <li>Non potrà più entrare nell'app come addetta.</li>
         {upcoming > 0 && <li>{upcoming} pulizie in programma tornano "da assegnare".</li>}
         <li>Le pulizie già fatte restano, con il suo nome scritto.</li>
-        <li>Si cancellano {reviews ? `${reviews} ${reviews === 1 ? "valutazione" : "valutazioni"}, ` : ""}ore extra e buste paga caricate: se ti servono, scaricale prima.</li>
+        <li>Valutazioni{reviews ? ` (${reviews})` : ""}, ore extra e buste paga restano salvate.</li>
       </ul>
-      <p className="text-[11px] text-rose-800 mt-2">Non si può annullare.</p>
+      <p className="text-[11px] text-rose-800 mt-2">Si può ripristinare dal CRM (Registro modifiche o Addette → Eliminate).</p>
       <div className="flex gap-2 mt-3">
         <button onClick={() => setAsk(false)} className="flex-1 border border-gray-300 bg-white rounded-xl py-2.5 text-sm font-semibold">Annulla</button>
-        <button onClick={() => { P.deleteCleaner(cleaner.id); onDone(); }} className="flex-1 bg-rose-600 text-white rounded-xl py-2.5 text-sm font-bold">Elimina</button>
+        <button onClick={() => { const snap = P.deleteCleaner(cleaner.id); logChange({ who: "Lavanderia (app)", entity: "addetta", entityId: cleaner.id, label: `Addetta eliminata: ${cleaner.name}`, op: "cleaner.delete", before: snap ? { ...snap, cleaner: undefined, name: cleaner.name } : null }); onDone(); }} className="flex-1 bg-rose-600 text-white rounded-xl py-2.5 text-sm font-bold">Elimina</button>
       </div>
     </div>
   );
@@ -2287,7 +2288,7 @@ function EditItem({ kind, item, guide, onSave, onClose, videoLimits }) {
 // =====================================================================
 // ADDETTA PULIZIE: account dedicato
 // =====================================================================
-export function AddettaView({ cleanerId, onLogout, accountBox }) {
+export function AddettaView({ cleanerId, onLogout, accountBox, onHelp }) {
   const s = P.usePulizie();
   const [tab, setTab] = useState("turni");
   const [openId, setOpenId] = useState(null);
@@ -2430,6 +2431,7 @@ export function AddettaView({ cleanerId, onLogout, accountBox }) {
         <div className="flex items-center justify-between mb-1">
           <h2 className="text-2xl font-bold text-gray-900">Ciao, {me.name.split(" ")[0]}!</h2>
           <div className="flex items-center gap-3">
+            {onHelp && <button onClick={onHelp} aria-label="Aiuto" className="w-9 h-9 rounded-full border border-gray-200 flex items-center justify-center text-sm font-bold text-gray-600">?</button>}
             <button onClick={() => setTab("notifiche")} className="relative w-9 h-9 rounded-full border border-gray-200 flex items-center justify-center" aria-label="Notifiche">
               <Bell size={17} />
               {allUnread.length > 0 && <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">{allUnread.length}</span>}

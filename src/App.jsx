@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useLayoutEffect } from "react";
 import CrmApp from "./crm/CrmApp";
+import { WithOnboarding, HelpButton } from "./help/Onboarding";
 import { logChange } from "./crm/audit";
 import {
   Plus,
@@ -6504,8 +6505,9 @@ function ClientYearDashboard({ client, orders, onOpenOrder }) {
   );
 }
 
-function ClienteDashboard({ data, client, actions }) {
+function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
   const [tab, setTab] = useState("ordini");
+  if (contactRef) contactRef.current = () => setTab("messaggi");
   const [subScreen, setSubScreen] = useState("dashboard");
   const [detailOrderId, setDetailOrderId] = useState(null);
   // Avvisi chiusi in questa sessione: spariscono subito, il salvataggio nel database li tiene chiusi
@@ -6586,6 +6588,12 @@ function ClienteDashboard({ data, client, actions }) {
     return (
       <div className="flex flex-col h-full">
         <div className="flex-1 overflow-y-auto">
+          {onHelp && (
+            <button onClick={onHelp} className="mx-6 mt-5 -mb-2 w-[calc(100%-3rem)] flex items-center justify-between rounded-2xl px-4 py-3 text-left" style={{ background: "#FFE3EC" }}>
+              <span><span className="block text-sm font-bold text-gray-900">Aiuto e domande frequenti</span><span className="block text-xs text-gray-600">Rivedi il tutorial o trova una risposta veloce</span></span>
+              <span className="text-lg font-bold" style={{ color: "#FF5F8D" }}>›</span>
+            </button>
+          )}
           <MessaggiScreen notifications={myNotifications} />
         </div>
         <BottomNav items={bottomItems} active={tab} onChange={setTab} />
@@ -6734,6 +6742,7 @@ function ClienteDashboard({ data, client, actions }) {
         <div className="flex items-center justify-between mb-1">
           <h2 className="text-2xl font-bold text-gray-900">Ciao, {client.name}! 👋</h2>
           <div className="flex items-center gap-3 shrink-0">
+            {onHelp && <HelpButton onClick={onHelp} />}
             <button
               onClick={() => setSubScreen("profilo")}
               className="text-xs font-semibold text-gray-400 flex items-center gap-1"
@@ -6834,7 +6843,21 @@ function ClienteView({ data, client, actions }) {
     return <WaitingActivationScreen clientName={client.name} onLogout={actions.logout} />;
   }
 
-  return <ClienteDashboard data={data} client={client} actions={actions} />;
+  return <ClienteHome data={data} client={client} actions={actions} />;
+}
+
+// Cliente: tutorial al primo accesso e Aiuto (rivedi tutorial, domande frequenti)
+function ClienteHome({ data, client, actions }) {
+  const pz = usePulizie();
+  const sv = pz.services[client.id] || {};
+  const shown = { biancheria: true, riepilogo: true, pulizie: true, guida: true, ...(sv.sections || {}) };
+  const sections = { biancheria: shown.biancheria !== false, riepilogo: shown.riepilogo !== false, pulizie: !!sv.pulizie && shown.pulizie !== false, guida: !!sv.guida && shown.guida !== false };
+  const contact = useRef(null);
+  return (
+    <WithOnboarding uid={client.userId || `client-${client.id}`} kind="host" sections={sections} name={client.name} onContact={() => contact.current && contact.current()}>
+      {({ openHelp }) => <ClienteDashboard data={data} client={client} actions={actions} onHelp={openHelp} contactRef={contact} />}
+    </WithOnboarding>
+  );
 }
 
 // ================= APP ROOT =================
@@ -7211,7 +7234,9 @@ function MainApp({ crm = false }) {
     return (
       <div className="min-h-screen bg-gray-100 flex justify-center py-6 px-3">
         <div className="w-full max-w-md bg-white rounded-[2rem] shadow-sm border border-gray-100 flex flex-col h-[820px] overflow-hidden">
-          <AddettaView cleanerId={cleaner.id} onLogout={actions.logout} accountBox={<ChangePasswordBox email={authUser.email} />} />
+          <WithOnboarding uid={authUser.id} kind="addetta" name={cleaner.name.split(" ")[0]}>
+            {({ openHelp }) => <AddettaView cleanerId={cleaner.id} onLogout={actions.logout} onHelp={openHelp} accountBox={<ChangePasswordBox email={authUser.email} />} />}
+          </WithOnboarding>
         </div>
       </div>
     );

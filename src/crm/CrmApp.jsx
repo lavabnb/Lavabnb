@@ -77,8 +77,14 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
     "order.paid": (r) => actions.undoPayment(Number(r.entityId)),
     "order.schedule": (r) => (r.before.date ? actions.scheduleOrder(Number(r.entityId), r.before.date, r.before.time) : actions.unscheduleOrder(Number(r.entityId))),
     "address.update": (r) => actions.updateAddress(r.entityId, r.before),
+    "cleaner.delete": (r) => (r.before && r.before.archived ? P.restoreCleaner(r.entityId, r.before) : { ok: false, error: "Questa addetta è stata cancellata del tutto (prima dell'aggiornamento): non si può ripristinare" }),
   };
-  const undo = async (r) => { await undoOps[r.op](r); await markAudit(r.id, { undone: true, seen: true }); say("Modifica annullata"); };
+  const undo = async (r) => {
+    const res = await undoOps[r.op](r);
+    if (res && res.ok === false) return say(res.error || "Non sono riuscito ad annullare");
+    await markAudit(r.id, { undone: true, seen: true });
+    say(r.op === "cleaner.delete" ? `Addetta ripristinata${res && res.reassigned ? `: ${res.reassigned} pulizie tornate a lei` : ""}` : "Modifica annullata");
+  };
 
   // ---------- Azioni ----------
   const setProfile = (c, f, v) => {
@@ -132,7 +138,23 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
 
   // Richieste e segnalazioni: avvisi per la lavanderia + richieste degli ospiti + modifiche fatte dagli host
   const inbox = useMemo(() => {
+    // Avvisi vecchi senza collegamento: si ritrova la pulizia da "Pulizia da assegnare: App. X, 18/12"
+    const refOf = (x) => {
+      if (x.ref) return x.ref;
+      if (x.kind !== "assegnare") return "";
+      const m = /assegnare:\s*(.+?)(?:,\s*(\d{2})\/(\d{2}))?$/.exec(x.text || "");
+      const apt = m && s.apartments.find((a) => a.name === m[1].trim());
+      if (!apt) return "";
+      const list = s.cleanings.filter((c) => c.apartmentId === apt.id && (!m[2] || c.date.slice(5) === `${m[3]}-${m[2]}`)).sort((a, b) => (a.status === "da_assegnare" ? -1 : 1) - (b.status === "da_assegnare" ? -1 : 1) || a.date.localeCompare(b.date));
+      return list[0] ? `cleaning:${list[0].id}` : `apt:${apt.id}`;
+    };
+    const solved = (x, ref) => {
+      if (x.kind !== "assegnare") return false;
+      const c = ref.startsWith("cleaning:") && s.cleanings.find((k) => k.id === ref.slice(9));
+      return !!(c && c.status !== "da_assegnare");
+    };
     const n = s.notifications.filter((x) => x.to === "admin" && !x.read && ["conferma", "prenotazione", "info", "fatta", "kit", "assegnare"].includes(x.kind))
+      .map((x) => ({ ...x, ref: refOf(x) })).filter((x) => !solved(x, x.ref))
       .map((x) => ({ id: `n:${x.id}`, kind: x.kind, type: { conferma: "Data bloccata", prenotazione: "Prenotazione", info: "Domanda", fatta: "Segnalazione", kit: "Kit", assegnare: "Da assegnare" }[x.kind], text: x.text, at: x.date, ref: x.ref, nid: x.id }));
     const g = s.requests.filter((r) => r.status === "nuova").map((r) => ({ id: `g:${r.id}`, kind: "ospite", type: "Richiesta ospite", text: `${A(r.apartmentId)?.name || ""}: ${r.text}`, at: r.createdAt, rid: r.id, ref: `apt:${r.apartmentId}` }));
     const h = audit.list.filter((r) => r.role === "host" && !r.seen).map((r) => ({ id: `h:${r.id}`, kind: "host", type: "Modifica dell'host", text: `${r.who}: ${r.label}`, at: r.at, audit: r }));
@@ -362,6 +384,24 @@ const PAGES = {
             })}
           </tbody>
         </Table>
+        {(s.archivedCleaners || []).length > 0 && (
+          <div className="mt-6">
+            <div className="text-sm font-bold text-gray-700 mb-2">Eliminate · si possono ripristinare con tutto il loro storico</div>
+            <Table>
+              <thead><tr><Th>Nome</Th><Th>Eliminata il</Th><Th w={130}> </Th></tr></thead>
+              <tbody>{s.archivedCleaners.map((w) => {
+                const log = p.audit.list.find((r) => r.op === "cleaner.delete" && String(r.entityId) === String(w.id) && !r.undone);
+                return (
+                  <tr key={w.id}><Td><b className="text-gray-500">{w.name}</b><div className="text-[11px] text-gray-400">{w.email}</div></Td><Td className="text-xs">{w.archivedAt ? new Date(w.archivedAt).toLocaleDateString("it-IT") : "—"}</Td>
+                    <Td><Btn onClick={async () => {
+                      const res = log ? null : await P.restoreCleaner(w.id, {});
+                      if (log) await p.undo(log); else if (res && !res.ok) p.say(res.error); else p.say(`${w.name} ripristinata`);
+                    }}>Ripristina</Btn></Td></tr>
+                );
+              })}</tbody>
+            </Table>
+          </div>
+        )}
       </>
     );
   },
@@ -563,6 +603,14 @@ function OrdersPage({ orders, C, setSel, sel, deliver, pay, setModal }) {
 function CleaningsPage({ s, A, C, W, setSel, sel, assign }) {
   const [st, setSt] = useState("prossime");
   const [apt, setApt] = useState("");
+  // Arrivando da una richiesta: la riga della pulizia si vede subito
+  useEffect(() => {
+    if (sel?.k !== "cleaning") return;
+    const c = s.cleanings.find((x) => x.id === sel.id);
+    if (c && c.date < iso(-1) && st === "prossime") setSt("tutte");
+    setTimeout(() => document.querySelector(`[data-row="${sel.id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 50);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sel?.id]);
   let rows = s.cleanings.filter((c) => st === "tutte" || (st === "prossime" ? !["fatta", "annullata"].includes(c.status) && c.date >= iso(-1) : c.status === st));
   if (apt) rows = rows.filter((c) => c.apartmentId === apt);
   rows = [...rows].sort((a, b) => (st === "fatta" ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)));
@@ -582,7 +630,7 @@ function CleaningsPage({ s, A, C, W, setSel, sel, assign }) {
             const n = c.next || {};
             const r = c.report || {};
             return (
-              <tr key={c.id} onClick={() => setSel({ k: "cleaning", id: c.id })} className={`cursor-pointer hover:bg-gray-50 ${sel?.k === "cleaning" && sel.id === c.id ? "bg-blue-50/50" : ""}`}>
+              <tr key={c.id} data-row={c.id} onClick={() => setSel({ k: "cleaning", id: c.id })} className={`cursor-pointer hover:bg-gray-50 ${sel?.k === "cleaning" && sel.id === c.id ? "bg-blue-50/50" : ""}`}>
                 <Td>{dm(c.date)}</Td><Td><b>{a?.name}</b></Td>
                 <Td>{C(a?.clientId)?.name}{host && <> <Pill c="bg-blue-50 text-blue-700">host</Pill></>}</Td>
                 <Td className="text-xs">{n.set ? (n.arrival ? `${n.arrival === c.date ? "stesso giorno" : dm(n.arrival)} · ${n.blocked || !n.guests ? "data bloccata?" : `${n.guests} ospiti · ${n.nights} notti`}` : "nessuno") : c.guests ? `${c.guests} ospiti` : "—"}</Td>
@@ -792,6 +840,25 @@ function SidePanel(p) {
         <h2 className="text-lg font-bold">{a?.name} · {dm(c.date)}</h2>
         <div className="text-xs text-gray-500 mb-3">{C(a?.clientId)?.name} · da {c.source}</div>
         {c.status === "da_confermare" && <div className="bg-amber-50 text-amber-900 rounded-xl p-3 mb-3 text-sm">Data bloccata nel calendario: la pulizia va fatta?<div className="flex gap-2 mt-2"><Btn pri onClick={() => { P.confirmBlocked(c.id, true); say("Pulizia confermata"); }}>Sì, va fatta</Btn><Btn onClick={() => { P.confirmBlocked(c.id, false); say("Pulizia non necessaria"); }}>Non serve</Btn></div></div>}
+        {c.status === "da_assegnare" && !host && (
+          <div className="border-2 border-gray-900 rounded-xl p-3 mb-3" data-assign>
+            <div className="text-sm font-bold mb-0.5">Chi fa questa pulizia?</div>
+            <div className="text-[11px] text-gray-500 mb-2">{dm(c.date)}{c.time ? ` dalle ${c.time}` : ""} · l'addetta riceve subito l'avviso</div>
+            <div className="space-y-1.5">
+              {P.cleanersFor(s, a?.clientId).map((w) => {
+                const same = s.cleanings.filter((x) => x.cleanerId === w.id && x.date === c.date && x.status !== "annullata").length;
+                const pref = a?.preferredCleanerId === w.id;
+                return (
+                  <button key={w.id} onClick={() => assign(c, w.id)} className="w-full flex items-center justify-between border border-gray-300 rounded-lg px-3 py-2 text-sm hover:border-gray-900 text-left">
+                    <span><b>{w.name}</b>{pref && <span className="text-[11px] text-emerald-700"> · preferita</span>}</span>
+                    <span className={`text-[11px] ${same ? "text-amber-700" : "text-gray-400"}`}>{same ? `${same} ${same === 1 ? "pulizia" : "pulizie"} quel giorno` : "libera quel giorno"}</span>
+                  </button>
+                );
+              })}
+              {!P.cleanersFor(s, a?.clientId).length && <div className="text-xs text-rose-600">Nessuna addetta: aggiungila in Addette.</div>}
+            </div>
+          </div>
+        )}
         <Field label="Stato"><Pill c={PST[c.status]?.[1]}>{PST[c.status]?.[0]}</Pill></Field>
         <Field label="Prossimo arrivo"><span className="text-sm">{n.set ? (n.arrival ? `${n.arrival === c.date ? "stesso giorno" : dm(n.arrival)} · ${n.nights} notti` : "nessuno") : "—"}</span></Field>
         <Field label="Ospiti da preparare"><span className="text-sm">{c.guests || "non indicati"}</span></Field>
@@ -822,9 +889,9 @@ function SidePanel(p) {
         <div className="flex gap-2 mt-3"><Btn onClick={() => viewAs("addetta", w.id)}>Vedi l'app come lei</Btn></div>
         <button className="mt-6 text-sm font-semibold text-rose-600" onClick={() => {
           const n = s.cleanings.filter((c) => c.cleanerId === w.id && !["fatta", "annullata"].includes(c.status)).length;
-          if (!window.confirm(`Eliminare ${w.name}?${n ? ` Le sue ${n} pulizie in programma tornano da assegnare.` : ""} Non potrà più entrare nell'app.`)) return;
-          P.deleteCleaner(w.id);
-          logChange({ who: p.who || "Lavanderia", entity: "addetta", entityId: w.id, label: `Addetta eliminata: ${w.name}`, op: "cleaner.delete" });
+          if (!window.confirm(`Eliminare ${w.name}?${n ? ` Le sue ${n} pulizie in programma tornano da assegnare.` : ""} Non potrà più entrare nell'app. Potrai ripristinarla dal Registro modifiche o da Addette → Eliminate.`)) return;
+          const snap = P.deleteCleaner(w.id);
+          logChange({ who: p.who || "Lavanderia", entity: "addetta", entityId: w.id, label: `Addetta eliminata: ${w.name}`, op: "cleaner.delete", before: snap ? { ...snap, cleaner: undefined, name: w.name } : null });
           say(`${w.name} eliminata`); setSel(null);
         }}>Elimina addetta</button>
       </>

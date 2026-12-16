@@ -320,6 +320,50 @@ begin
 end;
 $$;
 
+-- (aggiornamento dic 2026, inviti) Cliente creato dalla lavanderia: chi accede o si registra con la stessa email
+-- viene collegato alla scheda già pronta (strutture, listino, ordini). Vale anche per le addette.
+create or replace function pz_claim_account() returns jsonb
+language plpgsql volatile security definer set search_path = public as $$
+declare
+  v_email text;
+  v_type text;
+  v_client text;
+  v_cleaner text;
+begin
+  if auth.user_id() is null then
+    return jsonb_build_object('ok', false, 'error', 'Non sei collegato');
+  end if;
+  v_email := lower(coalesce(auth.session() ->> 'email', ''));
+  if v_email = '' then
+    begin
+      execute 'select lower(email) from neon_auth."user" where id::text = $1' into v_email using auth.user_id();
+    exception when others then
+      v_email := '';
+    end;
+  end if;
+  if coalesce(v_email, '') = '' then
+    return jsonb_build_object('ok', false, 'error', 'Email dell''account non trovata');
+  end if;
+  -- cliente invitato (user_id vuoto) con la stessa email; se l'account ha già un cliente non si fa nulla
+  if not exists (select 1 from clients where user_id::text = auth.user_id()) then
+    select id::text into v_client from clients where lower(email) = v_email and user_id is null order by id limit 1;
+    if v_client is not null then
+      select format_type(atttypid, atttypmod) into v_type from pg_attribute
+       where attrelid = 'public.clients'::regclass and attname = 'user_id';
+      begin
+        execute format('update clients set user_id = $1::%s where id::text = $2', v_type) using auth.user_id(), v_client;
+      exception when others then
+        v_client := null;
+      end;
+    end if;
+  end if;
+  update pz_cleaners set user_id = auth.user_id()
+   where lower(email) = v_email and user_id is null
+   returning id into v_cleaner;
+  return jsonb_build_object('ok', true, 'clientId', v_client, 'cleanerId', v_cleaner);
+end;
+$$;
+
 -- Numero progressivo della fattura (riparte da 1 a ogni nuovo anno)
 create or replace function pz_next_invoice_number() returns jsonb
 language plpgsql volatile security definer set search_path = public as $$
@@ -351,7 +395,17 @@ begin
   end loop;
 end $$;
 grant execute on function pz_is_staff(), pz_my_client_ids(), pz_my_cleaner_id(), pz_my_cleaner_apartment_ids(),
-  pz_my_apartment_ids(), pz_whoami(), pz_claim_cleaner(), pz_next_invoice_number() to authenticated;
+  pz_my_apartment_ids(), pz_whoami(), pz_claim_cleaner(), pz_claim_account(), pz_next_invoice_number() to authenticated;
+
+-- (aggiornamento dic 2026, inviti) la lavanderia crea clienti senza account: l'account arriva quando si attivano
+alter table clients alter column user_id drop not null;
+do $$
+begin
+  if exists (select 1 from pg_class where relname = 'clients' and relnamespace = 'public'::regnamespace and relrowsecurity) then
+    execute 'drop policy if exists pz_clients_staff on clients';
+    execute 'create policy pz_clients_staff on clients for all to authenticated using (pz_is_staff()) with check (pz_is_staff())';
+  end if;
+end $$;
 
 -- Elimina e ricrea le regole, così il file si può rieseguire
 do $$

@@ -7,6 +7,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import * as P from "../pulizie/pulizieStore";
 import InvoiceBuilder from "../fatture/InvoiceBuilder";
+import { KitEditor } from "../pulizie/PulizieScreens";
 import { useAudit, loadAudit, logChange, markAudit } from "./audit";
 
 const iso = (d = 0) => { const x = new Date(); x.setDate(x.getDate() + d); return x.toLocaleDateString("sv-SE"); };
@@ -39,6 +40,7 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
   const [toast, setToast] = useState("");
   const [as, setAs] = useState(null);
   const [invoiceFor, setInvoiceFor] = useState(null);
+  const [modal, setModal] = useState(null); // {k:"client"|"cleaner"|"order", ...}
   const [wide, setWide] = useState(typeof window === "undefined" || window.innerWidth >= 1024);
   const [force, setForce] = useState(false);
   useEffect(() => { loadAudit(); }, []);
@@ -54,6 +56,7 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
   const say = (t) => { setToast(t); clearTimeout(say.t); say.t = setTimeout(() => setToast(""), 2800); };
   const who = userEmail || "Lavanderia";
   // Ogni modifica del CRM: si applica e si registra (con il valore di prima)
+  const openAt = (v, sl) => { setView(v); setSel(sl); };
   const record = (entry) => { logChange({ who, ...entry }); say(`${entry.label} · vale subito su tutte le app`); };
 
   const clients = data.clients || [];
@@ -143,16 +146,16 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
     if (s.needsSqlUpdate || s.needsSqlV3 || s.needsSqlV4) out.push({ lv: "warn", area: "Database", text: "Alcune funzioni aspettano l'aggiornamento: riesegui su Neon il file sql/pulizie-guida-fatture.sql e premi Refresh schema cache." });
     serviceApts.forEach((a) => {
       const sync = a.sync || {};
-      if (!a.icalLinks.length) out.push({ lv: "warn", area: "Calendari", text: `${a.name}: nessun calendario collegato, le pulizie non si creano da sole`, fix: ["Apri appartamento", () => setSel({ k: "apt", id: a.id })] });
+      if (!a.icalLinks.length) out.push({ lv: "warn", area: "Calendari", text: `${a.name}: nessun calendario collegato, le pulizie non si creano da sole`, fix: ["Apri appartamento", () => openAt("pulizie", { k: "apt", id: a.id })] });
       else if (sync.ok === false) out.push({ lv: "err", area: "Calendari", text: `${a.name}: ${sync.error || "calendario non letto"}${sync.at ? ` (${new Date(sync.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })})` : ""}`, fix: ["Riprova ora", async () => { say("Leggo il calendario…"); const r = await P.syncIcal(a.id); say(r && r.ok ? `${a.name}: calendario letto` : `${a.name}: ancora non letto`); }] });
       else if (sync.at && Date.now() - Date.parse(sync.at) > 3 * 3600e3) out.push({ lv: "warn", area: "Calendari", text: `${a.name}: ultimo aggiornamento ${new Date(sync.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}. L'aggiornamento automatico è fermo?`, fix: ["Riprova ora", () => P.syncIcal(a.id)] });
-      if (!P.bedsOf(a)) out.push({ lv: "warn", area: "Dati mancanti", text: `${a.name}: letti non inseriti`, fix: ["Apri appartamento", () => setSel({ k: "apt", id: a.id })] });
-      if (P.modeOf(s, a.clientId) !== "host" && P.flatMin(a) == null) out.push({ lv: "warn", area: "Dati mancanti", text: `${a.name}: ore a forfait non impostate`, fix: ["Apri appartamento", () => setSel({ k: "apt", id: a.id })] });
-      if (!P.mapsHref(a)) out.push({ lv: "warn", area: "Dati mancanti", text: `${a.name}: nessuna posizione né indirizzo`, fix: ["Apri appartamento", () => setSel({ k: "apt", id: a.id })] });
+      if (!P.bedsOf(a)) out.push({ lv: "warn", area: "Dati mancanti", text: `${a.name}: letti non inseriti`, fix: ["Apri appartamento", () => openAt("pulizie", { k: "apt", id: a.id })] });
+      if (P.modeOf(s, a.clientId) !== "host" && P.flatMin(a) == null) out.push({ lv: "warn", area: "Dati mancanti", text: `${a.name}: ore a forfait non impostate`, fix: ["Apri appartamento", () => openAt("pulizie", { k: "apt", id: a.id })] });
+      if (!P.mapsHref(a)) out.push({ lv: "warn", area: "Dati mancanti", text: `${a.name}: nessuna posizione né indirizzo`, fix: ["Apri appartamento", () => openAt("pulizie", { k: "apt", id: a.id })] });
     });
     s.cleanings.filter((c) => c.status === "da_assegnare" && c.date <= iso(2) && c.date >= today && P.modeOf(s, A(c.apartmentId)?.clientId) !== "host")
-      .forEach((c) => out.push({ lv: "err", area: "Pulizie", text: `${A(c.apartmentId)?.name} ${dm(c.date)}: nessuna addetta assegnata`, fix: ["Apri pulizia", () => setSel({ k: "cleaning", id: c.id })] }));
-    orders.filter((o) => o.status === "nuovo" && o.preferredSlots?.[0]?.date && o.preferredSlots[0].date <= iso(2)).forEach((o) => out.push({ lv: "err", area: "Ordini", text: `Ordine #${o.id} (${C(o.clientId)?.name}): consegna richiesta per il ${dm(o.preferredSlots[0].date)} e non ancora programmata`, fix: ["Apri ordine", () => setSel({ k: "order", id: o.id })] }));
+      .forEach((c) => out.push({ lv: "err", area: "Pulizie", text: `${A(c.apartmentId)?.name} ${dm(c.date)}: nessuna addetta assegnata`, fix: ["Apri pulizia", () => openAt("pulizie", { k: "cleaning", id: c.id })] }));
+    orders.filter((o) => o.status === "nuovo" && o.preferredSlots?.[0]?.date && o.preferredSlots[0].date <= iso(2)).forEach((o) => out.push({ lv: "err", area: "Ordini", text: `Ordine #${o.id} (${C(o.clientId)?.name}): consegna richiesta per il ${dm(o.preferredSlots[0].date)} e non ancora programmata`, fix: ["Apri ordine", () => openAt("ordini", { k: "order", id: o.id })] }));
     if (!audit.available) out.push({ lv: "warn", area: "Registro", text: "Il registro modifiche non si salva: riesegui il file SQL aggiornato." });
     return out;
   }, [s, orders, audit.available]);
@@ -183,8 +186,22 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
     ["Controllo"], ["interfacce", "Interfacce (vedi come)"], ["registro", "Registro modifiche", audit.list.length],
   ];
   const go = (v) => { setView(v); setSel(null); };
+  // Porta al "posto" giusto per sistemare: sezione + scheda aperta
+  const goTo = (x) => {
+    if (x.audit) {
+      const c = clients.find((cl) => cl.name === x.audit.who) || C(x.audit.entityId);
+      setView("clienti");
+      if (c) setSel({ k: "client", id: c.id, tab: x.audit.entity === "struttura" ? "strutture" : "profilo" });
+      return;
+    }
+    const [k, id] = String(x.ref || "").split(":");
+    if (k === "cleaning") { setView("pulizie"); setSel({ k: "cleaning", id }); }
+    else if (k === "apt") { setView(x.kind === "kit" ? "kit" : "pulizie"); setSel({ k: "apt", id }); }
+    else if (k === "order") { setView("ordini"); setSel({ k: "order", id: Number(id) }); }
+    else if (k === "client") { setView("clienti"); setSel({ k: "client", id }); }
+  };
   const viewAs = (kind, id) => { setAs({ kind, id }); setView("interfacce"); setSel(null); };
-  const pageProps = { s, data, clients, orders, C, A, W, setSel, sel, go, viewAs, record, say, today, ordersToday, cleaningsToday, unpaid, dueOf, monthIn, serviceApts, inbox, problems, deliver, pay, assign, setSvc, sectionsOf, audit, undo, undoOps, setInvoiceFor, actions, as, setAs, renderAs };
+  const pageProps = { who, goTo, setModal, s, data, clients, orders, C, A, W, setSel, sel, go, viewAs, record, say, today, ordersToday, cleaningsToday, unpaid, dueOf, monthIn, serviceApts, inbox, problems, deliver, pay, assign, setSvc, sectionsOf, audit, undo, undoOps, setInvoiceFor, actions, as, setAs, renderAs };
 
   return (
     <div className="min-h-screen bg-[#f6f6f4] text-gray-900 grid grid-cols-[220px_1fr]">
@@ -226,10 +243,28 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
           </div>
         </div>
       )}
+      {modal && <Modal {...pageProps} modal={modal} setModal={setModal} record={record} say={say} openAt={openAt} />}
       {toast && <div className="fixed bottom-5 left-1/2 -translate-x-1/2 bg-gray-900 text-white text-sm rounded-xl px-4 py-2 z-50">{toast}</div>}
     </div>
   );
 }
+// Messaggio di invito: la persona attiva l'account con la sua email e sceglie la password
+const appUrl = () => (typeof window !== "undefined" && /^https?:/.test(window.location.origin) ? window.location.origin : "https://lavabnb.vercel.app");
+const inviteText = (name, email) => `Ciao ${name}, ti ho preparato l'accesso a LavaBNB. Apri ${appUrl()}, premi "Ti ha invitato la lavanderia? Attiva il tuo account", usa l'email ${email} e scegli la tua password.`;
+function InviteBox({ name, email, phone, say }) {
+  const txt = inviteText(name, email);
+  const wa = `https://wa.me/${String(phone || "").replace(/[^0-9]/g, "")}?text=${encodeURIComponent(txt)}`;
+  return (
+    <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 mb-3">
+      <b>Invito in attesa.</b> Puoi già lavorare su questa scheda. Quando la persona attiva l'account con <b>{email}</b> e sceglie la sua password, trova tutto pronto.
+      <div className="flex gap-2 mt-2">
+        <Btn onClick={() => { try { navigator.clipboard.writeText(txt); say("Messaggio copiato"); } catch (e) { say("Copia non riuscita"); } }}>Copia messaggio</Btn>
+        <a href={wa} target="_blank" rel="noreferrer" className="rounded-lg px-3 py-1.5 text-sm font-semibold border border-gray-300 bg-white text-gray-800">Invia su WhatsApp</a>
+      </div>
+    </div>
+  );
+}
+
 const PROFILE_LABELS = { businessName: "nome", phone: "telefono", deliveryAddress: "indirizzo di consegna", billingName: "intestazione fattura", billingVat: "partita IVA", billingAddress: "indirizzo di fatturazione" };
 
 // =====================================================================
@@ -248,7 +283,7 @@ function useSort(initial) {
 
 const PAGES = {
   panoramica: (p) => {
-    const { s, C, A, W, ordersToday, cleaningsToday, unpaid, monthIn, inbox, problems, go, deliver, clients, dueOf, serviceApts, setSel } = p;
+    const { s, C, A, W, ordersToday, cleaningsToday, unpaid, monthIn, inbox, problems, go, goTo, deliver, clients, dueOf, serviceApts, setSel } = p;
     const lowKits = serviceApts.map((a) => ({ a, st: P.kitStatus(s, a) })).filter((x) => x.st.ready && x.st.kits != null && x.st.kits <= 1.5);
     return (
       <>
@@ -276,8 +311,8 @@ const PAGES = {
             )) : <div className="text-sm text-gray-400">Nessuna pulizia oggi</div>}
           </Card>
           <Card title="Da sistemare" right={<button className="text-xs text-blue-700 font-semibold" onClick={() => go("richieste")}>Tutto</button>}>
-            {[...inbox.slice(0, 4).map((x) => ({ t: x.type, text: x.text, to: "richieste", c: "bg-amber-50 text-amber-800" })), ...problems.filter((x) => x.lv === "err").slice(0, 3).map((x) => ({ t: x.area, text: x.text, to: "errori", c: "bg-rose-50 text-rose-700" }))].slice(0, 6).map((x, i) => (
-              <button key={i} onClick={() => go(x.to)} className="w-full text-left py-1.5 border-t border-gray-100 first:border-0"><Pill c={x.c}>{x.t}</Pill><div className="text-sm text-gray-800 mt-0.5">{x.text}</div></button>
+            {[...inbox.slice(0, 4).map((x) => ({ t: x.type, text: x.text, open: () => goTo(x), c: "bg-amber-50 text-amber-800" })), ...problems.filter((x) => x.lv === "err").slice(0, 3).map((x) => ({ t: x.area, text: x.text, open: x.fix && x.fix[0].startsWith("Apri") ? x.fix[1] : () => go("errori"), c: "bg-rose-50 text-rose-700" }))].slice(0, 6).map((x, i) => (
+              <button key={i} onClick={x.open} className="w-full text-left py-1.5 border-t border-gray-100 first:border-0"><Pill c={x.c}>{x.t}</Pill><div className="text-sm text-gray-800 mt-0.5">{x.text}</div></button>
             ))}
             {!inbox.length && !problems.some((x) => x.lv === "err") && <div className="text-sm text-emerald-700">Tutto a posto</div>}
           </Card>
@@ -304,11 +339,11 @@ const PAGES = {
   pulizie: (p) => <CleaningsPage {...p} />,
 
   addette: (p) => {
-    const { s, C, setSel, viewAs, sel } = p;
+    const { s, C, setSel, viewAs, sel, setModal } = p;
     const month = new Date().toLocaleDateString("sv-SE").slice(0, 7);
     return (
       <>
-        <H t="Addette" sub="Le tue addette e quelle dei clienti che gestiscono da sé le pulizie" />
+        <div className="flex items-start justify-between"><H t="Addette" sub="Le tue addette e quelle dei clienti che gestiscono da sé le pulizie" /><Btn pri onClick={() => setModal({ k: "cleaner" })}>+ Nuova addetta</Btn></div>
         <Table>
           <thead><tr><Th>Nome</Th><Th>Di chi</Th><Th>Valutazione</Th><Th>Ore del mese</Th><Th>In programma</Th><Th w={110}> </Th></tr></thead>
           <tbody>
@@ -316,7 +351,7 @@ const PAGES = {
               const st = P.cleanerStats(s, w.id);
               return (
                 <tr key={w.id} onClick={() => setSel({ k: "cleaner", id: w.id })} className={`cursor-pointer hover:bg-gray-50 ${sel?.k === "cleaner" && sel.id === w.id ? "bg-blue-50/50" : ""}`}>
-                  <Td><b>{w.name}</b><div className="text-[11px] text-gray-400">{w.email}</div></Td>
+                  <Td><b>{w.name}</b> {!w.userId && <Pill c="bg-amber-50 text-amber-800">invito in attesa</Pill>}<div className="text-[11px] text-gray-400">{w.email}</div></Td>
                   <Td>{w.ownerClientId ? <Pill c="bg-blue-50 text-blue-700">{C(w.ownerClientId)?.name || "Cliente"}</Pill> : "Lavanderia"}</Td>
                   <Td>{st.count ? `${String(Math.round(st.avg * 10) / 10).replace(".", ",")} ★ (${st.count})` : "—"}</Td>
                   <Td>{w.ownerClientId ? "—" : P.hm(P.hoursFor(s, w.id, month).totalMin)}</Td>
@@ -386,8 +421,7 @@ const PAGES = {
   },
 
   richieste: (p) => {
-    const { inbox, setSel, undo, undoOps, say } = p;
-    const open = (ref) => { const [k, id] = String(ref || "").split(":"); if (k === "cleaning") setSel({ k: "cleaning", id }); if (k === "apt") setSel({ k: "apt", id }); };
+    const { inbox, undo, undoOps, say, goTo } = p;
     const color = { "Data bloccata": "bg-amber-50 text-amber-800", Segnalazione: "bg-rose-50 text-rose-700", Domanda: "bg-blue-50 text-blue-700", Prenotazione: "bg-blue-50 text-blue-700", Kit: "bg-blue-50 text-blue-700", "Richiesta ospite": "bg-purple-50 text-purple-700", "Modifica dell'host": "bg-gray-100 text-gray-700", "Da assegnare": "bg-rose-50 text-rose-700" };
     return (
       <>
@@ -396,14 +430,15 @@ const PAGES = {
         {inbox.map((x) => {
           const cid = x.kind === "conferma" && String(x.ref).startsWith("cleaning:") ? x.ref.split(":")[1] : null;
           return (
-            <div key={x.id} className="bg-white border border-gray-200 rounded-xl px-4 py-3 mb-2 flex items-center gap-3">
+            <div key={x.id} onClick={() => goTo(x)} title="Apri dove si sistema" className="bg-white border border-gray-200 rounded-xl px-4 py-3 mb-2 flex items-center gap-3 cursor-pointer hover:border-gray-400" data-inbox>
               <span className="w-36 shrink-0"><Pill c={color[x.type]}>{x.type}</Pill></span>
-              <div className="flex-1 min-w-0"><div className="text-sm text-gray-900">{x.text}</div><div className="text-[11px] text-gray-400">{x.at ? new Date(x.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}</div></div>
-              {x.ref && <button className="text-xs text-blue-700 font-semibold" onClick={() => open(x.ref)}>Apri</button>}
+              <div className="flex-1 min-w-0"><div className="text-sm text-gray-900">{x.text}</div><div className="text-[11px] text-gray-400">{x.at ? new Date(x.at).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""} · <span className="text-blue-700 font-semibold">Apri e sistema →</span></div></div>
+              <span className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
               {cid && <><Btn pri onClick={() => { P.confirmBlocked(cid, true); say("Pulizia confermata e assegnata"); }}>Sì, va fatta</Btn><Btn onClick={() => { P.confirmBlocked(cid, false); say("Pulizia non necessaria"); }}>Non serve</Btn></>}
               {x.kind === "ospite" && <Btn onClick={() => { P.setRequestStatus(x.rid, "letta"); say("Segnata come letta"); }}>Letta</Btn>}
               {x.kind === "host" && <>{undoOps[x.audit.op] && !x.audit.undone && <Btn onClick={() => undo(x.audit)}>Annulla modifica</Btn>}<Btn pri onClick={() => markAudit(x.audit.id, { seen: true })}>Ok</Btn></>}
               {x.nid && !cid && <Btn onClick={() => P.markNotificationRead(x.nid)}>Fatto</Btn>}
+              </span>
             </div>
           );
         })}
@@ -420,7 +455,7 @@ const PAGES = {
         {!problems.length ? <Card><div className="text-sm text-emerald-700">Nessun problema trovato.</div></Card> : (
           <Table>
             <thead><tr><Th w={110}>Stato</Th><Th w={150}>Area</Th><Th>Cosa succede</Th><Th w={170}> </Th></tr></thead>
-            <tbody>{problems.map((x, i) => <tr key={i}><Td><Pill c={lv[x.lv][1]}>{lv[x.lv][0]}</Pill></Td><Td>{x.area}</Td><Td>{x.text}</Td><Td>{x.fix && <Btn onClick={x.fix[1]}>{x.fix[0]}</Btn>}</Td></tr>)}</tbody>
+            <tbody>{problems.map((x, i) => <tr key={i} onClick={() => x.fix && x.fix[0].startsWith("Apri") && x.fix[1]()} className={x.fix && x.fix[0].startsWith("Apri") ? "cursor-pointer hover:bg-gray-50" : ""}><Td><Pill c={lv[x.lv][1]}>{lv[x.lv][0]}</Pill></Td><Td>{x.area}</Td><Td>{x.text}</Td><Td onClick={(e) => e.stopPropagation()}>{x.fix && <Btn onClick={x.fix[1]}>{x.fix[0]}</Btn>}</Td></tr>)}</tbody>
           </Table>
         )}
       </>
@@ -448,7 +483,7 @@ const PAGES = {
   },
 };
 
-function ClientsPage({ s, clients, dueOf, setSel, sel, data, orders }) {
+function ClientsPage({ s, clients, dueOf, setSel, sel, data, orders, setModal }) {
   const [f, setF] = useState("");
   const [svc, setSvc] = useState("tutti");
   const { th, apply } = useSort({ col: "name", dir: 1 });
@@ -462,6 +497,7 @@ function ClientsPage({ s, clients, dueOf, setSel, sel, data, orders }) {
       <div className="flex gap-3 items-center mb-3">
         <input value={f} onChange={(e) => setF(e.target.value)} placeholder={`Filtra tra ${clients.length} clienti`} className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm w-64" />
         <Chips value={svc} onChange={setSvc} items={[["tutti", "Tutti"], ["biancheria", "Biancheria"], ["pulizie", "Pulizie"], ["guida", "Guida"]]} />
+        <Btn pri className="ml-auto" onClick={() => setModal({ k: "client" })}>+ Nuovo cliente</Btn>
       </div>
       <Table>
         <thead><tr>{th("name", "Cliente")}<Th>Servizi</Th><Th>Pulizie gestite da</Th><Th>Telefono</Th>{th("last", "Ultimo ordine")}{th("due", "Da saldare")}<Th>Strutture</Th></tr></thead>
@@ -470,7 +506,7 @@ function ClientsPage({ s, clients, dueOf, setSel, sel, data, orders }) {
             const sv = s.services[c.id] || {};
             return (
               <tr key={c.id} onClick={() => setSel({ k: "client", id: c.id })} className={`cursor-pointer hover:bg-gray-50 ${sel?.k === "client" && String(sel.id) === String(c.id) ? "bg-blue-50/50" : ""}`}>
-                <Td><b>{c.name}</b><div className="text-[11px] text-gray-400">{c.account?.email}</div></Td>
+                <Td><b>{c.name}</b> {!c.userId && <Pill c="bg-amber-50 text-amber-800">invito in attesa</Pill>}<div className="text-[11px] text-gray-400">{c.account?.email}</div></Td>
                 <Td><span className="flex gap-1 flex-wrap">{Object.keys(c.pricing).length > 0 && <Pill>biancheria</Pill>}{sv.pulizie && <Pill>pulizie</Pill>}{sv.guida && <Pill>guida</Pill>}</span></Td>
                 <Td>{sv.pulizie ? (P.modeOf(s, c.id) === "host" ? <Pill c="bg-blue-50 text-blue-700">Host</Pill> : "Lavanderia") : "—"}</Td>
                 <Td className="text-xs">{c.account?.phone || "—"}</Td>
@@ -486,7 +522,7 @@ function ClientsPage({ s, clients, dueOf, setSel, sel, data, orders }) {
   );
 }
 
-function OrdersPage({ orders, C, setSel, sel, deliver, pay }) {
+function OrdersPage({ orders, C, setSel, sel, deliver, pay, setModal }) {
   const [st, setSt] = useState("aperti");
   const [checked, setChecked] = useState(new Set());
   const { th, apply } = useSort({ col: "date", dir: 1 });
@@ -495,7 +531,7 @@ function OrdersPage({ orders, C, setSel, sel, deliver, pay }) {
   const tog = (id, v) => { const n = new Set(checked); v ? n.add(id) : n.delete(id); setChecked(n); };
   return (
     <>
-      <H t="Ordini" sub="Seleziona più righe per segnare consegne o pagamenti insieme" />
+      <div className="flex items-start justify-between"><H t="Ordini" sub="Seleziona più righe per segnare consegne o pagamenti insieme" /><Btn pri onClick={() => setModal({ k: "order" })}>+ Nuovo ordine</Btn></div>
       <Chips value={st} onChange={(k) => { setSt(k); setChecked(new Set()); }} items={[["aperti", "Aperti"], ["nuovo", "Nuovi"], ["pronto", "Pronti"], ["programmato", "Programmati"], ["consegnato", "Consegnati"], ["da_pagare", "Da pagare"], ["tutti", "Tutti"]]} />
       {checked.size > 0 && (
         <div className="bg-gray-900 text-white rounded-xl px-4 py-2 mb-3 flex items-center gap-3 text-sm">
@@ -634,7 +670,8 @@ function InterfacesPage({ s, clients, C, as, setAs, renderAs, sectionsOf, setSvc
 // Pannello laterale di dettaglio (modificabile)
 // =====================================================================
 function SidePanel(p) {
-  const { sel, setSel, s, C, A, W, data, orders, viewAs, setProfile, setPrice, setSvc, sectionsOf, setAptField, schedule, deliver, pay, assign, say } = p;
+  const { sel, setSel, s, C, A, W, data, orders, viewAs, setProfile, setPrice, setSvc, sectionsOf, setAptField, schedule, deliver, pay, assign, say, setModal, actions, record } = p;
+  const [addr, setAddr] = useState(null); // nuova struttura in compilazione
   const [tab, setTab] = useState(sel.tab || "profilo");
   useEffect(() => setTab(sel.tab || "profilo"), [sel.k, sel.id, sel.tab]);
   const close = <button onClick={() => setSel(null)} className="float-right text-sm text-gray-500" aria-label="Chiudi">Chiudi ✕</button>;
@@ -646,14 +683,39 @@ function SidePanel(p) {
     const sv = s.services[c.id] || {};
     const addrs = (data.addresses || []).filter((a) => String(a.clientId) === String(c.id));
     const sec = sectionsOf(c.id);
-    const T = [["profilo", "Profilo"], ["servizi", "Servizi"], ["strutture", "Strutture"], ["listino", "Listino"], ["ordini", "Ordini"]];
+    const T = [["profilo", "Profilo"], ["servizi", "Servizi"], ["strutture", "Strutture"], ["listino", "Listino"], ...(sv.pulizie ? [["kit", "Kit"]] : []), ["ordini", "Ordini"]];
+    const delClient = async () => {
+      if (!window.confirm(`Eliminare ${c.name}? Si cancellano la scheda, le strutture e il listino. Gli ordini già fatti potrebbero impedirlo.`)) return;
+      const r = await actions.deleteClient(c.id);
+      if (r && r.ok === false) say(r.error); else { logChange({ who: p.who || "Lavanderia", entity: "cliente", entityId: c.id, label: `Cliente eliminato: ${c.name}`, op: "client.delete" }); say(`${c.name} eliminato`); setSel(null); }
+    };
+    const saveAddr = async () => {
+      if (!addr.label?.trim() || !addr.address?.trim()) return say("Scrivi nome e indirizzo della struttura");
+      const r = await actions.createAddress(c.id, { ...addr, isDefault: !addrs.length });
+      if (r && r.ok === false) return say(r.error);
+      record({ entity: "struttura", entityId: c.id, label: `${c.name}: nuova struttura ${addr.label}`, op: "address.create" });
+      setAddr(null);
+    };
+    const delAddr = async (ad) => {
+      if (!window.confirm(`Eliminare la struttura "${ad.label || ad.address}"?`)) return;
+      const r = await actions.deleteAddress(ad.id);
+      if (r && r.ok === false) return say(r.error);
+      record({ entity: "struttura", entityId: ad.id, label: `${c.name}: struttura ${ad.label || ad.address} eliminata`, op: "address.delete" });
+    };
     const prof = [["businessName", "Nome attività", c.name], ["phone", "Telefono", c.account.phone], ["deliveryAddress", "Indirizzo consegna", c.account.deliveryAddress], ["billingName", "Intestazione fattura", c.account.billingName], ["billingVat", "Partita IVA", c.account.billingVat], ["billingAddress", "Indirizzo fatturazione", c.account.billingAddress]];
     return wrap(
       <>
         <h2 className="text-lg font-bold">{c.name}</h2>
         <div className="text-xs text-gray-500">{c.account.email}</div>
         <div className="flex gap-1 border-b border-gray-200 my-3">{T.map(([k, l]) => <button key={k} onClick={() => setTab(k)} className={`px-2.5 py-1.5 text-sm border-b-2 -mb-px ${tab === k ? "border-gray-900 font-semibold" : "border-transparent text-gray-500"}`}>{l}</button>)}</div>
-        {tab === "profilo" && <>{prof.map(([f, l, v]) => <Field key={f} label={l}><input defaultValue={v || ""} onBlur={(e) => e.target.value !== (v || "") && setProfile(c, f, e.target.value)} className={inp} /></Field>)}<Btn onClick={() => viewAs("host", c.id)} className="mt-2">Vedi l'app come {c.name}</Btn></>}
+        {tab === "profilo" && <>
+          {!c.userId && <InviteBox name={c.name} email={c.account.email} phone={c.account.phone} say={say} />}
+          {prof.map(([f, l, v]) => <Field key={f} label={l}><input defaultValue={v || ""} onBlur={(e) => e.target.value !== (v || "") && setProfile(c, f, e.target.value)} className={inp} /></Field>)}
+          <Field label="Email (accesso)"><span className="text-sm text-gray-600">{c.account.email}</span></Field>
+          <div className="flex gap-2 mt-2"><Btn onClick={() => viewAs("host", c.id)}>Vedi l'app come {c.name}</Btn><Btn onClick={() => setModal({ k: "order", clientId: c.id })}>+ Nuovo ordine</Btn></div>
+          <button onClick={delClient} className="mt-6 text-sm font-semibold text-rose-600">Elimina cliente</button>
+        </>}
+        {tab === "kit" && <KitEditor client={c} catalog={data.catalog || []} />}
         {tab === "servizi" && (
           <>
             {[["pulizie", "Servizio pulizie"], ["guida", "Guida ospiti"]].map(([k, l]) => <div key={k} className="flex justify-between items-center py-2 border-t border-gray-100 first:border-0 text-sm"><span>{l}</span><Sw on={!!sv[k]} label={l} onClick={() => setSvc(c, k, !sv[k], `${l.toLowerCase()} ${sv[k] ? "disattivato" : "attivato"}`)} /></div>)}
@@ -668,13 +730,21 @@ function SidePanel(p) {
               const apt = s.apartments.find((a) => String(a.addressId) === String(ad.id) && String(a.clientId) === String(c.id));
               return (
                 <div key={ad.id} className="border border-gray-200 rounded-xl p-3 mb-2 text-sm">
-                  <b>{ad.label || "Struttura"}</b><div className="text-xs text-gray-500">{ad.address}</div>
+                  <div className="flex justify-between gap-2"><b>{ad.label || "Struttura"}</b><button onClick={() => delAddr(ad)} className="text-xs text-rose-600 font-semibold">Elimina</button></div><div className="text-xs text-gray-500">{ad.address}</div>
                   {apt && <button className="text-xs text-blue-700 font-semibold mt-1" onClick={() => setSel({ k: "apt", id: apt.id })}>Impostazioni pulizie e guida</button>}
                 </div>
               );
             })}
             {s.apartments.filter((a) => String(a.clientId) === String(c.id) && !a.addressId).map((a) => <button key={a.id} onClick={() => setSel({ k: "apt", id: a.id })} className="w-full text-left border border-gray-200 rounded-xl p-3 mb-2 text-sm"><b>{a.name}</b><div className="text-xs text-gray-500">{a.address || "senza indirizzo"} · solo pulizie/guida</div></button>)}
-            {!addrs.length && <div className="text-sm text-gray-400">Nessuna struttura</div>}
+            {!addrs.length && <div className="text-sm text-gray-400 mb-2">Nessuna struttura</div>}
+            {addr ? (
+              <div className="border border-gray-900 rounded-xl p-3 mt-2">
+                {[["label", "Nome (es. App. Mestre)"], ["address", "Indirizzo"], ["intercom", "Citofono"], ["floor", "Piano"], ["unit", "Interno"], ["notes", "Note per la consegna"]].map(([k, l]) => (
+                  <input key={k} placeholder={l} value={addr[k] || ""} onChange={(e) => setAddr({ ...addr, [k]: e.target.value })} className={`${inp} mb-2`} aria-label={l} />
+                ))}
+                <div className="flex gap-2"><Btn onClick={() => setAddr(null)}>Annulla</Btn><Btn pri onClick={saveAddr}>Salva struttura</Btn></div>
+              </div>
+            ) : <Btn onClick={() => setAddr({})} className="mt-1">+ Aggiungi struttura</Btn>}
           </>
         )}
         {tab === "listino" && (
@@ -685,6 +755,7 @@ function SidePanel(p) {
             ))}
           </>
         )}
+        {tab === "ordini" && <Btn pri className="mb-2" onClick={() => setModal({ k: "order", clientId: c.id })}>+ Nuovo ordine</Btn>}
         {tab === "ordini" && orders.filter((o) => String(o.clientId) === String(c.id)).sort((a, b) => b.id - a.id).slice(0, 30).map((o) => (
           <button key={o.id} onClick={() => setSel({ k: "order", id: o.id })} className="w-full flex justify-between py-2 border-t border-gray-100 text-sm text-left"><span>#{o.id} · {dm(o.deliveryDate || o.createdDate)} <Pill c={STATUS[o.status]?.[1]}>{STATUS[o.status]?.[0]}</Pill></span><span>{euro(o.total)}{o.status === "consegnato" && o.paymentStatus === "da_pagare" ? " · da pagare" : ""}</span></button>
         ))}
@@ -743,11 +814,19 @@ function SidePanel(p) {
       <>
         <h2 className="text-lg font-bold">{w.name}</h2>
         <div className="text-xs text-gray-500 mb-3">{w.email}{w.phone ? ` · ${w.phone}` : ""}</div>
+        {!w.userId && <InviteBox name={w.name.split(" ")[0]} email={w.email} phone={w.phone} say={say} />}
         <Field label="Di chi"><span className="text-sm">{w.ownerClientId ? C(w.ownerClientId)?.name : "Lavanderia"}</span></Field>
         {h && <Field label="Ore del mese"><span className="text-sm">{P.hm(h.totalMin)} ({h.count} pulizie, straordinari {P.hm(h.extraMin)})</span></Field>}
         <div className="text-xs font-bold text-gray-500 mt-3 mb-1">Prossimi turni</div>
         {s.cleanings.filter((c) => c.cleanerId === w.id && !["fatta", "annullata"].includes(c.status)).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 10).map((c) => <button key={c.id} onClick={() => setSel({ k: "cleaning", id: c.id })} className="w-full flex justify-between py-1.5 border-t border-gray-100 text-sm text-left"><span>{dm(c.date)} · {A(c.apartmentId)?.name}</span><span className="text-xs text-gray-400">{c.guests ? `${c.guests} ospiti` : ""}</span></button>)}
         <div className="flex gap-2 mt-3"><Btn onClick={() => viewAs("addetta", w.id)}>Vedi l'app come lei</Btn></div>
+        <button className="mt-6 text-sm font-semibold text-rose-600" onClick={() => {
+          const n = s.cleanings.filter((c) => c.cleanerId === w.id && !["fatta", "annullata"].includes(c.status)).length;
+          if (!window.confirm(`Eliminare ${w.name}?${n ? ` Le sue ${n} pulizie in programma tornano da assegnare.` : ""} Non potrà più entrare nell'app.`)) return;
+          P.deleteCleaner(w.id);
+          logChange({ who: p.who || "Lavanderia", entity: "addetta", entityId: w.id, label: `Addetta eliminata: ${w.name}`, op: "cleaner.delete" });
+          say(`${w.name} eliminata`); setSel(null);
+        }}>Elimina addetta</button>
       </>
     );
   }
@@ -774,6 +853,94 @@ function SidePanel(p) {
           {s.services[a.clientId]?.guida && <Btn onClick={() => viewAs("ospite", a.id)}>Vedi la guida</Btn>}
         </div>
       </>
+    );
+  }
+  return null;
+}
+
+// =====================================================================
+// Finestre: nuovo cliente, nuova addetta, nuovo ordine
+// =====================================================================
+function Frame({ title, sub, children, err, close }) {
+  return (
+    <div className="fixed inset-0 bg-black/40 z-40 flex justify-center items-start overflow-auto py-8" onClick={close}>
+      <div className="bg-white w-full max-w-lg rounded-2xl p-5" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={title}>
+        <div className="flex justify-between items-start mb-1"><h2 className="text-lg font-bold">{title}</h2><button onClick={close} className="text-sm text-gray-500">Chiudi ✕</button></div>
+        {sub && <p className="text-xs text-gray-500 mb-3">{sub}</p>}
+        {err && <div className="bg-rose-50 border border-rose-200 text-rose-700 text-sm rounded-lg px-3 py-2 mb-3">{err}</div>}
+        {children}
+      </div>
+    </div>
+  );
+}
+function Modal({ modal, setModal, actions, clients, C, s, say, record, openAt, renderAs }) {
+  const [f, setF] = useState({ clientType: "privato", owner: "" });
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const close = () => setModal(null);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const emailOk = (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test((e || "").trim());
+
+
+  if (modal.k === "order") {
+    return (
+      <div className="fixed inset-0 bg-black/40 z-40 flex justify-center items-start overflow-auto py-6" onClick={close}>
+        <div className="bg-white w-full max-w-md rounded-2xl overflow-hidden h-[86vh] flex flex-col" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Nuovo ordine">
+          {renderAs("nuovo-ordine", modal.clientId, { onDone: (ok) => { close(); if (ok) say("Ordine creato · lo vede subito anche il cliente"); } })}
+        </div>
+      </div>
+    );
+  }
+
+  if (modal.k === "client") {
+    const save = async () => {
+      setErr("");
+      if (!f.businessName?.trim()) return setErr("Scrivi il nome del cliente");
+      if (!emailOk(f.email)) return setErr("Scrivi un'email valida: servirà al cliente per attivare l'account");
+      setBusy(true);
+      const r = await actions.createInvitedClient({ ...f, email: f.email.trim().toLowerCase() });
+      setBusy(false);
+      if (!r.ok) return setErr(r.error);
+      record({ entity: "cliente", entityId: r.id || "", label: `Nuovo cliente: ${f.businessName} (invito a ${f.email.trim().toLowerCase()})`, op: "client.create" });
+      close();
+      if (r.id) openAt("clienti", { k: "client", id: r.id, tab: "profilo" });
+    };
+    return (
+      <Frame err={err} close={close} title="Nuovo cliente" sub="Crei la scheda e ci lavori subito (strutture, listino, ordini). Il cliente attiva l'account con questa email e sceglie lui la password.">
+        <Field label="Nome attività *"><input value={f.businessName || ""} onChange={set("businessName")} className={inp} aria-label="Nome attività" /></Field>
+        <Field label="Email *"><input type="email" value={f.email || ""} onChange={set("email")} className={inp} aria-label="Email" /></Field>
+        <Field label="Telefono"><input value={f.phone || ""} onChange={set("phone")} className={inp} aria-label="Telefono" /></Field>
+        <Field label="Tipo"><select value={f.clientType} onChange={set("clientType")} className={inp}><option value="privato">Privato</option><option value="azienda">Azienda</option></select></Field>
+        <Field label="Indirizzo consegna"><input value={f.deliveryAddress || ""} onChange={set("deliveryAddress")} className={inp} aria-label="Indirizzo consegna" /></Field>
+        {f.clientType === "azienda" && <>
+          <Field label="Ragione sociale"><input value={f.billingName || ""} onChange={set("billingName")} className={inp} /></Field>
+          <Field label="Partita IVA"><input value={f.billingVat || ""} onChange={set("billingVat")} className={inp} /></Field>
+          <Field label="Indirizzo fatturazione"><input value={f.billingAddress || ""} onChange={set("billingAddress")} className={inp} placeholder="uguale alla consegna se vuoto" /></Field>
+        </>}
+        <div className="flex justify-end gap-2 mt-3"><Btn onClick={close}>Annulla</Btn><Btn pri disabled={busy} onClick={save}>{busy ? "Creo…" : "Crea cliente"}</Btn></div>
+      </Frame>
+    );
+  }
+
+  if (modal.k === "cleaner") {
+    const save = () => {
+      setErr("");
+      if (!f.name?.trim()) return setErr("Scrivi nome e cognome");
+      if (!emailOk(f.email)) return setErr("Scrivi un'email valida: servirà all'addetta per attivare l'account");
+      const email = f.email.trim().toLowerCase();
+      if (s.cleaners.some((w) => (w.email || "").toLowerCase() === email)) return setErr("Esiste già un'addetta con questa email");
+      P.addCleaner({ name: f.name, email, phone: f.phone, ownerClientId: f.owner || null });
+      record({ entity: "addetta", entityId: email, label: `Nuova addetta: ${f.name.trim()} (invito a ${email})`, op: "cleaner.create" });
+      close();
+    };
+    return (
+      <Frame err={err} close={close} title="Nuova addetta" sub="L'addetta attiva l'account con questa email e sceglie lei la password. Intanto puoi già assegnarle le pulizie.">
+        <Field label="Nome e cognome *"><input value={f.name || ""} onChange={set("name")} className={inp} aria-label="Nome e cognome" /></Field>
+        <Field label="Email *"><input type="email" value={f.email || ""} onChange={set("email")} className={inp} aria-label="Email addetta" /></Field>
+        <Field label="Telefono"><input value={f.phone || ""} onChange={set("phone")} className={inp} aria-label="Telefono addetta" /></Field>
+        <Field label="Lavora per"><select value={f.owner} onChange={set("owner")} className={inp}><option value="">La lavanderia</option>{clients.filter((c) => P.modeOf(s, c.id) === "host" && s.services[c.id]?.pulizie).map((c) => <option key={c.id} value={c.id}>{c.name} (gestisce da sé)</option>)}</select></Field>
+        <div className="flex justify-end gap-2 mt-3"><Btn onClick={close}>Annulla</Btn><Btn pri onClick={save}>Crea addetta</Btn></div>
+      </Frame>
     );
   }
   return null;

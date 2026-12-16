@@ -5216,8 +5216,8 @@ function CleanerSignupForm({ onSubmit, onCancel }) {
   };
   return (
     <div className="border border-gray-200 rounded-xl p-4 text-left">
-      <div className="text-sm font-bold text-gray-900 mb-1">Attiva il tuo account di addetta</div>
-      <p className="text-xs text-gray-600 mb-3">Usa la stessa email che hai dato alla lavanderia e scegli una password.</p>
+      <div className="text-sm font-bold text-gray-900 mb-1">Attiva il tuo account</div>
+      <p className="text-xs text-gray-600 mb-3">Usa l'email che hai dato alla lavanderia e scegli la tua password. Troverai già pronti i tuoi dati.</p>
       {error && <div className="text-xs text-rose-600 mb-2">{error}</div>}
       <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-2" />
       <input type="password" placeholder="Password (almeno 8 caratteri)" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-2" />
@@ -5321,9 +5321,9 @@ function AdminSignupForm({ onSubmit, onCancel }) {
   );
 }
 
-function ForgotPasswordFlow({ onRequestOtp, onReset, onCancel }) {
+function ForgotPasswordFlow({ onRequestOtp, onReset, onCancel, fixedEmail, title = "Recupera password" }) {
   const [step, setStep] = useState("email");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(fixedEmail || "");
   const [otp, setOtp] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -5364,7 +5364,7 @@ function ForgotPasswordFlow({ onRequestOtp, onReset, onCancel }) {
   return (
     <div className="border border-gray-200 rounded-xl p-4 mt-3">
       <div className="flex items-center justify-between mb-3">
-        <div className="text-sm font-bold text-gray-900">Recupera password</div>
+        <div className="text-sm font-bold text-gray-900">{title}</div>
         <button onClick={onCancel} className="text-xs text-gray-400 font-semibold">
           Chiudi
         </button>
@@ -5381,12 +5381,16 @@ function ForgotPasswordFlow({ onRequestOtp, onReset, onCancel }) {
       )}
       {step === "email" ? (
         <>
+          {fixedEmail ? (
+            <p className="text-xs text-gray-600 mb-3">Ti mandiamo un codice a <b>{fixedEmail}</b> per scegliere la nuova password. L'email dell'account non si può cambiare.</p>
+          ) : (
           <input
             placeholder="La tua email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mb-3"
           />
+          )}
           <button
             disabled={busy}
             onClick={sendOtp}
@@ -5427,6 +5431,26 @@ function ForgotPasswordFlow({ onRequestOtp, onReset, onCancel }) {
         </>
       )}
     </div>
+  );
+}
+
+// Cambio password da dentro l'app (cliente e addetta): l'email resta quella dell'invito, si cambia solo la password
+export function ChangePasswordBox({ email }) {
+  const [open, setOpen] = useState(false);
+  if (!email) return null;
+  if (!open) {
+    return (
+      <button onClick={() => setOpen(true)} className="w-full border border-gray-300 rounded-xl py-2.5 text-sm font-semibold text-gray-800 mt-3">Cambia password</button>
+    );
+  }
+  return (
+    <ForgotPasswordFlow
+      fixedEmail={email}
+      title="Cambia password"
+      onRequestOtp={(e) => api.requestPasswordResetOtp(e)}
+      onReset={(e, otp, pw) => api.resetPasswordWithOtp(e, otp, pw)}
+      onCancel={() => setOpen(false)}
+    />
   );
 }
 
@@ -5713,7 +5737,7 @@ function AuthScreen({ onLogin, onRegister, onAdminSignup, onCleanerSignup, onReq
           <div className="mb-4">
             {!showCleanerForm ? (
               <button onClick={() => setShowCleanerForm(true)} className="text-xs font-semibold text-gray-600 underline">
-                Sei un'addetta alle pulizie? Attiva il tuo account
+                Ti ha invitato la lavanderia (cliente o addetta)? Attiva il tuo account
               </button>
             ) : (
               <CleanerSignupForm onSubmit={onCleanerSignup} onCancel={() => setShowCleanerForm(false)} />
@@ -6123,6 +6147,12 @@ function CompleteProfileScreen({ client, onComplete, onLogout, onBack }) {
       >
         {busy ? "Salvataggio..." : onBack ? "Salva modifiche" : "Salva e continua"}
       </button>
+      {onBack && (
+        <div className="mt-6 pt-4 border-t border-gray-100">
+          <div className="text-xs text-gray-500">Email dell'account: <b className="text-gray-800">{client.account.email}</b></div>
+          <ChangePasswordBox email={client.account.email} />
+        </div>
+      )}
     </div>
   );
 }
@@ -6908,6 +6938,11 @@ function MainApp({ crm = false }) {
       await refresh();
       return res;
     },
+    createInvitedClient: async (fields) => {
+      const res = await api.createInvitedClient(fields);
+      if (res.ok) await refresh();
+      return res;
+    },
     deleteClient: async (clientId) => {
       const res = await api.deleteClient(clientId);
       await refresh();
@@ -7065,6 +7100,8 @@ function MainApp({ crm = false }) {
     loginClient: async (email, password) => {
       const res = await api.signIn(email, password);
       if (!res.ok) return res;
+      // Se la lavanderia ha preparato una scheda con questa email, la collega (non fa nulla altrimenti)
+      await api.claimAccount().catch(() => null);
       try {
         const user = await api.getSession();
         setAuthUser(user);
@@ -7097,19 +7134,31 @@ function MainApp({ crm = false }) {
       }
     },
     cleanerSignup: async (email, password) => {
-      // 1) crea l'account (se esiste già, prova ad accedere) 2) collega l'account alla scheda addetta
+      // Attivazione di un invito della lavanderia (addetta o cliente creato dal CRM):
+      // 1) crea l'account (se esiste già, prova ad accedere) 2) collega l'account alla scheda pronta
       const up = await api.signUpAdmin(email, password);
       if (!up.ok && !/esiste già/i.test(up.error || "")) return up;
       const inRes = await api.signIn(email, password);
       if (!inRes.ok) return inRes;
-      const claim = await claimCleaner();
-      if (!claim.ok) {
-        await api.signOut();
-        return { ok: false, error: claim.error || "Account non abilitato come addetta." };
+      const claim = await api.claimAccount();
+      if (!(claim.ok && (claim.clientId || claim.cleanerId))) {
+        // già collegato in passato? (addetta o cliente)
+        const c2 = await claimCleaner();
+        let linked = c2.ok;
+        if (!linked) {
+          const me = await api.getSession();
+          const fresh = me ? await api.fetchAll().catch(() => null) : null;
+          linked = !!(fresh && fresh.clients.some((c) => c.userId === me.id));
+        }
+        if (!linked) {
+          await api.signOut();
+          return { ok: false, error: "Questa email non è stata invitata dalla lavanderia: controlla di averla scritta uguale." };
+        }
       }
       const user = await api.getSession();
       setAuthUser(user);
       await loadFromDb();
+      await refresh();
       return { ok: true };
     },
     requestPasswordReset: async (email) => api.requestPasswordResetOtp(email),
@@ -7162,7 +7211,7 @@ function MainApp({ crm = false }) {
     return (
       <div className="min-h-screen bg-gray-100 flex justify-center py-6 px-3">
         <div className="w-full max-w-md bg-white rounded-[2rem] shadow-sm border border-gray-100 flex flex-col h-[820px] overflow-hidden">
-          <AddettaView cleanerId={cleaner.id} onLogout={actions.logout} />
+          <AddettaView cleanerId={cleaner.id} onLogout={actions.logout} accountBox={<ChangePasswordBox email={authUser.email} />} />
         </div>
       </div>
     );
@@ -7202,7 +7251,27 @@ function MainApp({ crm = false }) {
       );
     }
     // "Vedi come": le schermate vere dell'app, con i dati veri
-    const renderAs = (kind, id) => {
+    const renderAs = (kind, id, opts = {}) => {
+      if (kind === "nuovo-ordine") {
+        return (
+          <div className="flex-1 overflow-y-auto">
+            <AdminNewOrderScreen
+              clients={data.clients}
+              catalog={data.catalog}
+              returns={data.returns}
+              addresses={data.addresses}
+              initial={id ? { clientId: data.clients.find((c) => String(c.id) === String(id))?.id } : undefined}
+              onAddAddress={actions.createAddress}
+              onBack={() => opts.onDone && opts.onDone(false)}
+              onCreate={async (payload) => {
+                const res = await actions.adminCreateOrder(payload);
+                if (res.ok && opts.onDone) opts.onDone(true);
+                return res;
+              }}
+            />
+          </div>
+        );
+      }
       if (kind === "host") {
         const c = data.clients.find((x) => String(x.id) === String(id));
         return c ? <div className="flex-1 overflow-hidden flex flex-col"><ClienteView data={data} client={c} actions={actions} /></div> : null;

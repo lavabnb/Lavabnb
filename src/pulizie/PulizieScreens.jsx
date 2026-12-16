@@ -727,70 +727,123 @@ function SqlV3Banner() {
   if (!s.needsSqlV3 || s.demo) return null;
   return <div className="border border-amber-300 bg-amber-50 rounded-2xl p-3 mb-3 text-xs text-amber-900">Ore a forfait, posizione GPS, letti, kit e resoconti si attivano dopo aver rieseguito su Neon il file aggiornato <b>sql/pulizie-guida-fatture.sql</b> (poi Data API → Refresh schema cache).</div>;
 }
-// Kit di biancheria del cliente (lavanderia): numero di kit da tenere in casa e composizione pezzo per pezzo
+// Kit di biancheria del cliente (lavanderia): quanti kit tenere in casa e cosa serve per ogni letto e per ogni ospite
+const KIT_GROUPS = [
+  ["d", "Per ogni letto matrimoniale", "es. 2 lenzuola matrimoniali + 2 federe"],
+  ["s", "Per ogni letto singolo", "es. 2 lenzuola singole + 1 federa"],
+  ["g", "Per ogni ospite (bagno)", "es. 1 asciugamano viso + 1 telo doccia"],
+  ["c", "Una volta per pulizia", "es. 1 tappetino bagno"],
+];
+function kitItemsOf(client, catalog) {
+  const listino = (catalog || []).filter((it) => client.pricing && client.pricing[it.id] !== undefined);
+  return listino.filter((it) => /lenzuol|federa|asciugam|telo|tappet|copripiumino|scendibagno|coprimaterasso|copriletto/i.test(`${it.name} ${it.category}`) && !/massagg/i.test(it.name));
+}
+// Editor semplice del kit: usato nell'app della lavanderia e nel CRM
+export function KitEditor({ client, catalog }) {
+  const s = P.usePulizie();
+  const cur = P.kitOf(s, client.id);
+  const items = kitItemsOf(client, catalog);
+  const proposal = P.defaultKit(items);
+  const kit = cur || proposal;
+  const [adding, setAdding] = useState(null);
+  const save = (k) => P.setKitSettings(client.id, k);
+  // Capi impostati in passato ma non più nel listino di questo cliente (es. teli massaggio): si tolgono
+  useEffect(() => {
+    if (!cur || !items.length) return;
+    const ok = new Set(items.map((it) => String(it.id)));
+    const keep = Object.fromEntries(Object.entries(cur.comp || {}).filter(([id]) => ok.has(String(id))));
+    if (Object.keys(keep).length !== Object.keys(cur.comp || {}).length) save({ ...cur, comp: keep });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client.id, items.length]);
+  const comp = kit.comp || {};
+  const setQty = (id, name, key, v) => {
+    const c = { ...comp };
+    const row = { name, d: 0, s: 0, g: 0, c: 0, ...(c[id] || {}), [key]: Math.max(0, v) };
+    if (!row.d && !row.s && !row.g && !row.c) delete c[id]; else c[id] = row;
+    save({ ...kit, comp: c });
+  };
+  const nameOfId = (id) => (items.find((it) => String(it.id) === String(id)) || {}).name || comp[id]?.name || "Capo";
+  const Step = ({ value, onChange, label }) => (
+    <span className="flex items-center gap-1.5 shrink-0">
+      <button onClick={() => onChange(value - 1)} className="w-7 h-7 rounded-full border border-gray-300 flex items-center justify-center" aria-label={`Meno ${label}`}><Minus size={13} /></button>
+      <span className="w-5 text-center font-bold text-sm">{value}</span>
+      <button onClick={() => onChange(value + 1)} className="w-7 h-7 rounded-full border border-gray-300 flex items-center justify-center" aria-label={`Più ${label}`}><Plus size={13} /></button>
+    </span>
+  );
+  // Esempio concreto: 1 matrimoniale + 2 singoli, 3 ospiti
+  const ex = P.bedsFor(3, { double: 1, single: 2 }, kit.oddExtra !== false) || { d: 0, s: 0 };
+  const exPieces = Object.entries(comp).map(([id, x]) => [nameOfId(id), (x.d || 0) * ex.d + (x.s || 0) * ex.s + (x.g || 0) * 3 + (x.c || 0)]).filter(([, n]) => n);
+  if (!items.length) {
+    return <p className="text-xs text-amber-800 bg-amber-50 rounded-lg p-2">Nel listino di questo cliente non ci sono lenzuola, federe o asciugamani: aggiungili al listino e poi imposta il kit.</p>;
+  }
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-gray-600">Un <b>kit</b> è il cambio completo dell'appartamento. Dì cosa serve per ogni letto e per ogni ospite: l'app conta i kit in casa e prepara da sola le consegne.</p>
+      {!cur && (
+        <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-900">
+          Ho preparato una proposta dal listino del cliente. Controllala e premi conferma.
+          <button onClick={() => save(proposal)} className="w-full mt-2 bg-gray-900 text-white rounded-lg py-2 text-xs font-bold">Conferma il kit</button>
+        </div>
+      )}
+      <div className="flex items-center justify-between gap-3 border border-gray-200 rounded-xl px-3 py-2">
+        <span><span className="text-sm font-semibold text-gray-900">Kit da tenere in casa</span><span className="block text-[11px] text-gray-500">Consigliati 4: uno in uso, uno pronto, due in lavanderia</span></span>
+        <Step value={kit.target || 4} label="kit" onChange={(v) => save({ ...kit, target: Math.max(1, v) })} />
+      </div>
+      {KIT_GROUPS.map(([key, title, hint]) => {
+        const rows = Object.entries(comp).filter(([, x]) => x[key]);
+        const free = items.filter((it) => !(comp[it.id] || {})[key]);
+        return (
+          <div key={key} className="border border-gray-200 rounded-xl px-3 py-2">
+            <div className="text-sm font-semibold text-gray-900">{title}</div>
+            {!rows.length && <div className="text-[11px] text-gray-400">Niente · {hint}</div>}
+            {rows.map(([id, x]) => (
+              <div key={id} className="flex items-center justify-between gap-2 py-1">
+                <span className="text-sm text-gray-800 truncate">{nameOfId(id)}</span>
+                <span className="flex items-center gap-2">
+                  <Step value={x[key]} label={nameOfId(id)} onChange={(v) => setQty(id, nameOfId(id), key, v)} />
+                  <button onClick={() => setQty(id, nameOfId(id), key, 0)} className="text-gray-400 w-6 h-6 flex items-center justify-center" aria-label={`Togli ${nameOfId(id)}`}><X size={14} /></button>
+                </span>
+              </div>
+            ))}
+            {free.length > 0 && (adding === key ? (
+              <select autoFocus defaultValue="" onChange={(e) => { const it = items.find((i) => String(i.id) === e.target.value); if (it) setQty(it.id, it.name, key, 1); setAdding(null); }} onBlur={() => setAdding(null)} className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-sm mt-1 bg-white">
+                <option value="" disabled>Scegli un capo del listino…</option>
+                {free.map((it) => <option key={it.id} value={it.id}>{it.name}</option>)}
+              </select>
+            ) : (
+              <button onClick={() => setAdding(key)} className="text-xs font-semibold text-blue-700 mt-1">+ Aggiungi capo</button>
+            ))}
+          </div>
+        );
+      })}
+      <div className="flex items-center justify-between gap-3 px-1">
+        <span className="text-sm text-gray-800">Ospiti dispari: prepara un letto in più</span>
+        <Toggle on={kit.oddExtra !== false} onChange={(v) => save({ ...kit, oddExtra: v })} />
+      </div>
+      {exPieces.length > 0 && (
+        <div className="bg-gray-50 rounded-xl p-3 text-xs text-gray-700">
+          <b>Esempio</b>: appartamento con 1 matrimoniale e 2 singoli, 3 ospiti → {exPieces.map(([n, q]) => `${q} ${n}`).join(", ")}.
+        </div>
+      )}
+      {cur && <button onClick={() => save(proposal)} className="text-xs font-semibold text-gray-500 underline">Rimetti la proposta automatica</button>}
+    </div>
+  );
+}
 function KitSettingsCard({ client, catalog }) {
   const s = P.usePulizie();
   const cur = P.kitOf(s, client.id);
-  const kit = cur || P.defaultKit((catalog || []).filter((it) => client.pricing && client.pricing[it.id] !== undefined));
   const [open, setOpen] = useState(false);
-  const save = (k) => P.setKitSettings(client.id, k);
-  // Solo i capi del listino di questo cliente (da camera e bagno)
-  const listino = (catalog || []).filter((it) => client.pricing && client.pricing[it.id] !== undefined);
-  const items = listino.filter((it) => /lenzuol|federa|asciugam|telo|tappet|copripiumino|scendibagno/i.test(`${it.name} ${it.category}`) && !/massagg/i.test(it.name));
-  const setComp = (it, key, v) => {
-    const comp = { ...(kit.comp || {}) };
-    const row = { name: it.name, d: 0, s: 0, g: 0, c: 0, ...(comp[it.id] || {}), [key]: Math.max(0, Number(v) || 0) };
-    if (!row.d && !row.s && !row.g && !row.c) delete comp[it.id]; else comp[it.id] = row;
-    save({ ...kit, comp });
-  };
+  const n = cur ? Object.keys(cur.comp || {}).length : 0;
   return (
     <div className="bg-white border border-gray-100 rounded-xl px-3 py-2 mb-2">
       <div className="flex items-center justify-between">
         <div>
           <div className="text-xs font-bold text-gray-700">Kit di biancheria in casa</div>
-          <div className="text-[11px] text-gray-500">{cur ? `${kit.target} kit da tenere · ${Object.keys(kit.comp || {}).length} capi nel kit` : "Non ancora impostato"}</div>
+          <div className="text-[11px] text-gray-500">{cur ? `${cur.target || 4} kit da tenere · ${n} capi` : "Da impostare"}</div>
         </div>
-        <button onClick={() => {
-          // Capi impostati in passato ma non presenti nel listino di questo cliente (es. teli massaggio): si tolgono
-          const okIds = new Set(items.map((it) => String(it.id)));
-          const comp = Object.fromEntries(Object.entries(kit.comp || {}).filter(([id]) => okIds.has(String(id))));
-          if (!cur || Object.keys(comp).length !== Object.keys(kit.comp || {}).length) save({ ...kit, comp });
-          setOpen(!open);
-        }} className="text-xs font-semibold border border-gray-300 rounded-lg px-3 py-1.5">{open ? "Chiudi" : cur ? "Modifica" : "Imposta"}</button>
+        <button onClick={() => setOpen(!open)} className="text-xs font-semibold border border-gray-300 rounded-lg px-3 py-1.5">{open ? "Chiudi" : cur ? "Modifica" : "Imposta"}</button>
       </div>
-      {open && (
-        <div className="mt-3 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-sm text-gray-800">Kit da tenere in casa</span>
-            <span className="flex items-center gap-2">
-              <button onClick={() => save({ ...kit, target: Math.max(1, (kit.target || 4) - 1) })} className="w-8 h-8 rounded-full border border-gray-300 flex items-center justify-center" aria-label="Meno kit"><Minus size={14} /></button>
-              <span className="w-6 text-center font-bold">{kit.target || 4}</span>
-              <button onClick={() => save({ ...kit, target: (kit.target || 4) + 1 })} className="w-8 h-8 rounded-full border border-gray-300 flex items-center justify-center" aria-label="Più kit"><Plus size={14} /></button>
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-sm text-gray-800">Ospiti dispari: prepara un letto in più</span>
-            <Toggle on={kit.oddExtra !== false} onChange={(v) => save({ ...kit, oddExtra: v })} />
-          </div>
-          <div>
-            <div className="grid grid-cols-[1fr_44px_44px_44px_44px] gap-1 text-[10px] font-bold text-gray-500 text-center mb-1">
-              <span className="text-left">Pezzi per…</span><span>matr.</span><span>sing.</span><span>ospite</span><span>pulizia</span>
-            </div>
-            {items.map((it) => {
-              const r = (kit.comp || {})[it.id] || {};
-              return (
-                <div key={it.id} className="grid grid-cols-[1fr_44px_44px_44px_44px] gap-1 items-center py-0.5">
-                  <span className="text-xs text-gray-800 truncate">{it.name}</span>
-                  {["d", "s", "g", "c"].map((k) => (
-                    <input key={k} type="number" min="0" inputMode="numeric" value={r[k] || 0} onChange={(e) => setComp(it, k, e.target.value)} className={`w-full border rounded-md py-1 text-center text-sm ${r[k] ? "border-gray-900 font-bold" : "border-gray-200 text-gray-400"}`} aria-label={`${it.name} ${k}`} />
-                  ))}
-                </div>
-              );
-            })}
-            <p className="text-[11px] text-gray-500 mt-1">Esempio: letto matrimoniale = 2 lenzuola matrimoniali + 2 federe; per ogni ospite 1 asciugamano viso + 1 telo doccia; per ogni pulizia 1 tappetino.</p>
-          </div>
-        </div>
-      )}
+      {open && <div className="mt-3"><KitEditor client={client} catalog={catalog} /></div>}
     </div>
   );
 }
@@ -2234,7 +2287,7 @@ function EditItem({ kind, item, guide, onSave, onClose, videoLimits }) {
 // =====================================================================
 // ADDETTA PULIZIE: account dedicato
 // =====================================================================
-export function AddettaView({ cleanerId, onLogout }) {
+export function AddettaView({ cleanerId, onLogout, accountBox }) {
   const s = P.usePulizie();
   const [tab, setTab] = useState("turni");
   const [openId, setOpenId] = useState(null);
@@ -2457,6 +2510,7 @@ export function AddettaView({ cleanerId, onLogout }) {
       <>
         {P.unread(s, to, KINDS.mance).length > 0 && <div className="px-6 pt-5 -mb-3">{news(KINDS.mance)}</div>}
         <TipLinksEditor cleaner={me} />
+        {accountBox && <div className="px-6 pb-8"><div className="text-xs text-gray-500 border-t border-gray-100 pt-4">Account: <b className="text-gray-800">{me.email}</b></div>{accountBox}</div>}
       </>
     );
   }

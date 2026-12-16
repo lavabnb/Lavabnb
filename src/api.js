@@ -120,6 +120,9 @@ export async function signUpClient({
     const signUpRes = await neon.auth.signUp.email({ email, password, name: businessName });
     if (signUpRes.error) return { ok: false, error: translateAuthError(signUpRes.error.message) };
     const userId = signUpRes.data.user.id;
+    // Se la lavanderia aveva già creato la scheda con questa email, l'account si collega a quella
+    const claim = await claimAccount();
+    if (claim.ok && claim.clientId) return { ok: true, claimed: true };
     const { error } = await neon.from("clients").insert([
       {
         user_id: userId,
@@ -144,6 +147,47 @@ export async function signUpClient({
   } catch (e) {
     console.error("signUpClient error:", e);
     return { ok: false, error: "Errore nella registrazione: " + (e.message || String(e)) };
+  }
+}
+
+// Collega l'account appena entrato alla scheda cliente o addetta creata dalla lavanderia con la stessa email
+export async function claimAccount() {
+  try {
+    const { data, error } = await neon.rpc("pz_claim_account");
+    if (error) return { ok: false, error: error.message };
+    return data || { ok: false };
+  } catch (e) {
+    return { ok: false, error: e.message || String(e) };
+  }
+}
+
+// Cliente creato dalla lavanderia (dal CRM): nessun account finché la persona non lo attiva con la sua email
+export async function createInvitedClient(fields) {
+  try {
+    const email = (fields.email || "").trim().toLowerCase();
+    if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { ok: false, error: "Email non valida" };
+    const dup = await neon.from("clients").select("id").ilike("email", email);
+    if (dup.data && dup.data.length) return { ok: false, error: "Esiste già un cliente con questa email" };
+    const { data, error } = await neon.from("clients").insert([
+      {
+        user_id: null,
+        name: fields.businessName,
+        email,
+        phone: fields.phone || "",
+        delivery_address: fields.deliveryAddress || "",
+        billing_name: fields.billingName || fields.businessName,
+        billing_vat: fields.billingVat || "",
+        billing_address: fields.billingAddress || fields.deliveryAddress || "",
+        client_type: fields.clientType || "privato",
+      },
+    ]).select("id");
+    if (error) {
+      if (/null value in column "user_id"|not-null/i.test(error.message)) return { ok: false, error: "Per creare clienti dal CRM va rieseguito il file SQL aggiornato su Neon" };
+      return { ok: false, error: "Non ho potuto creare il cliente: " + error.message };
+    }
+    return { ok: true, id: data && data[0] ? data[0].id : null };
+  } catch (e) {
+    return { ok: false, error: "Errore: " + (e.message || String(e)) };
   }
 }
 

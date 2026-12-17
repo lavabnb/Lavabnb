@@ -758,16 +758,22 @@ function SidePanel(p) {
           <>
             {[["pulizie", "Servizio pulizie"], ["guida", "Guida ospiti"]].map(([k, l]) => <div key={k} className="flex justify-between items-center py-2 border-t border-gray-100 first:border-0 text-sm"><span>{l}</span><Sw on={!!sv[k]} label={l} onClick={() => setSvc(c, k, !sv[k], `${l.toLowerCase()} ${sv[k] ? "disattivato" : "attivato"}`)} /></div>)}
             {sv.pulizie && <div className="flex justify-between items-center py-2 border-t border-gray-100 text-sm"><span>Pulizie gestite da</span><select value={P.modeOf(s, c.id)} onChange={(e) => setSvc(c, "mode", e.target.value, `pulizie gestite da ${e.target.value === "host" ? "host" : "lavanderia"}`)} className="border border-gray-300 rounded-lg px-2 py-1 text-sm bg-white"><option value="lavanderia">Lavanderia</option><option value="host">Host</option></select></div>}
-            <button onClick={() => {
-              const before = { key: "sections", value: sv.sections || null };
-              P.setService(c.id, "pulizie", true);
-              P.setService(c.id, "guida", true);
-              P.setService(c.id, "sections", { ...sec, biancheria: false, riepilogo: false, pulizie: true, guida: true });
-              record({ entity: "cliente", entityId: c.id, label: `${c.name}: solo pulizie e guida (biancheria nascosta)`, op: "service", before });
-            }} className="w-full mt-3 text-left border border-gray-200 rounded-xl px-3 py-2.5 hover:border-gray-400">
-              <span className="block text-sm font-semibold">Solo pulizie e guida ospiti</span>
-              <span className="block text-[11px] text-gray-500">Attiva i due servizi e nasconde Biancheria e Riepilogo: non serve il listino</span>
-            </button>
+            <div className="text-xs font-bold text-gray-500 mt-4 mb-1">Pacchetti veloci (senza biancheria)</div>
+            {[["entrambi", "Pulizie e guida ospiti", true, true], ["pulizie", "Solo pulizie", true, false], ["guida", "Solo guida ospiti", false, true]].map(([k, label, pul, gui]) => {
+              const on = !!sv.pulizie === pul && !!sv.guida === gui && sec.biancheria === false;
+              return (
+                <button key={k} data-preset={k} onClick={() => {
+                  const before = { key: "sections", value: sv.sections || null };
+                  P.setService(c.id, "pulizie", pul);
+                  P.setService(c.id, "guida", gui);
+                  P.setService(c.id, "sections", { ...sec, biancheria: false, riepilogo: false, pulizie: pul, guida: gui });
+                  record({ entity: "cliente", entityId: c.id, label: `${c.name}: ${label.toLowerCase()} (biancheria nascosta)`, op: "service", before });
+                }} className={`w-full mt-1.5 text-left border rounded-xl px-3 py-2 ${on ? "border-gray-900 bg-gray-50" : "border-gray-200 hover:border-gray-400"}`}>
+                  <span className="block text-sm font-semibold">{on ? "● " : ""}{label}</span>
+                  <span className="block text-[11px] text-gray-500">Nasconde Biancheria e Riepilogo: non serve il listino</span>
+                </button>
+              );
+            })}
             <div className="text-xs font-bold text-gray-500 mt-4 mb-1">Sezioni visibili nella sua app</div>
             {SECTIONS.map(([k, l]) => <div key={k} className="flex justify-between items-center py-2 border-t border-gray-100 text-sm"><span>{l}</span><Sw on={sec[k] !== false} label={l} onClick={() => setSvc(c, "sections", { ...sec, [k]: sec[k] === false }, `sezione ${l} ${sec[k] === false ? "visibile" : "nascosta"} nella sua app`)} /></div>)}
           </>

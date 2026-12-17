@@ -214,6 +214,8 @@ export async function fetchAll() {
     category: r.category,
     weightKg: Number(r.weight_kg),
     clientId: r.client_id || null,
+    price: r.price == null ? null : Number(r.price), // prezzo base del listino generale
+    description: r.description || "",
   }));
 
   const clients = (clientsRes.data || []).map((c) => ({
@@ -852,6 +854,35 @@ export async function updateOrderItems(orderId, items) {
 }
 
 // ---------------- Catalogo ----------------
+
+// Listino generale: articolo valido per tutti (client_id vuoto) con peso, prezzo base e note
+export async function createCatalogItem({ name, category, weightKg, price, description }) {
+  const row = { name, category, weight_kg: Number(weightKg) || 0, client_id: null, price: price === "" || price == null ? null : Number(price), description: description || "" };
+  let { data, error } = await neon.from("catalog_items").insert([row]).select();
+  if (error && /price|description|schema cache/i.test(error.message || "")) {
+    const { price: _p, description: _d, ...old } = row;
+    ({ data, error } = await neon.from("catalog_items").insert([old]).select());
+  }
+  if (error) return { ok: false, error: "Non ho potuto creare l'articolo: " + error.message };
+  return { ok: true, id: data && data[0] ? data[0].id : null };
+}
+export async function updateCatalogItem(itemId, fields) {
+  const row = {};
+  if (fields.name !== undefined) row.name = fields.name;
+  if (fields.category !== undefined) row.category = fields.category;
+  if (fields.weightKg !== undefined) row.weight_kg = Number(fields.weightKg) || 0;
+  if (fields.price !== undefined) row.price = fields.price === "" || fields.price == null ? null : Number(fields.price);
+  if (fields.description !== undefined) row.description = fields.description;
+  if (fields.clientId !== undefined) row.client_id = fields.clientId;
+  let { error } = await neon.from("catalog_items").update(row).eq("id", itemId);
+  if (error && /price|description|schema cache/i.test(error.message || "")) {
+    const { price: _p, description: _d, ...old } = row;
+    if (!Object.keys(old).length) return { ok: false, error: "Per prezzo base e note va rieseguito il file SQL aggiornato su Neon" };
+    ({ error } = await neon.from("catalog_items").update(old).eq("id", itemId));
+  }
+  if (error) return { ok: false, error: "Non ho potuto salvare: " + error.message };
+  return { ok: true };
+}
 
 export async function deleteCatalogItem(itemId) {
   try {

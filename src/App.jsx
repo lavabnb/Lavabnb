@@ -7071,6 +7071,16 @@ function MainApp({ crm = false }) {
       await refresh();
       return res;
     },
+    createCatalogItem: async (fields) => {
+      const res = await api.createCatalogItem(fields);
+      await refresh();
+      return res;
+    },
+    updateCatalogItem: async (itemId, fields) => {
+      const res = await api.updateCatalogItem(itemId, fields);
+      await refresh();
+      return res;
+    },
     restoreItem: async (table, id) => {
       const res = await api.restoreItem(table, id);
       await refresh();

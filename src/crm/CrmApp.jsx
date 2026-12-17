@@ -210,7 +210,7 @@ export default function CrmApp({ data, actions, renderAs, onExit, userEmail }) {
   const trashCount = (tr.clients || []).length + (tr.addresses || []).length + (tr.orders || []).length + (s.archivedCleaners || []).length + (fsT.deleted || []).length;
   const NAV = [
     ["Operativo"], ["panoramica", "Panoramica"], ["richieste", "Richieste e segnalazioni", inbox.length, "amber"], ["errori", "Errori e sistema", problems.filter((p) => p.lv === "err").length, "red"],
-    ["Gestione"], ["clienti", "Clienti", clients.length], ["ordini", "Ordini", orders.filter((o) => o.status !== "consegnato").length], ["pulizie", "Pulizie", s.cleanings.filter((c) => c.status === "da_assegnare").length, "red"], ["addette", "Addette", s.cleaners.length], ["kit", "Kit e scorte"], ["fatture", "Fatture e incassi"],
+    ["Gestione"], ["clienti", "Clienti", clients.length], ["listino", "Listino prezzi"], ["ordini", "Ordini", orders.filter((o) => o.status !== "consegnato").length], ["pulizie", "Pulizie", s.cleanings.filter((c) => c.status === "da_assegnare").length, "red"], ["addette", "Addette", s.cleaners.length], ["kit", "Kit e scorte"], ["fatture", "Fatture e incassi"],
     ["Controllo"], ["interfacce", "Interfacce (vedi come)"], ["registro", "Registro modifiche", audit.list.length], ["cestino", "Cestino (7 giorni)", trashCount],
   ];
   const go = (v) => { setView(v); setSel(null); };
@@ -486,6 +486,7 @@ const PAGES = {
 
   interfacce: (p) => <InterfacesPage {...p} />,
   cestino: (p) => <TrashPage {...p} />,
+  listino: (p) => <CatalogPage {...p} />,
 
   registro: (p) => {
     const { audit, undo, undoOps } = p;
@@ -506,13 +507,20 @@ const PAGES = {
   },
 };
 
-function ClientsPage({ s, clients, dueOf, setSel, sel, data, orders, setModal }) {
+function ClientsPage({ s, clients, dueOf, setSel, sel, data, orders, setModal, sectionsOf }) {
+  // Servizio attivo davvero: acceso e visibile nella sua app (la biancheria serve anche il listino)
+  const has = (c, k) => {
+    const sec = sectionsOf(c.id);
+    const sv = s.services[c.id] || {};
+    if (k === "biancheria") return sec.biancheria !== false && Object.keys(c.pricing).length > 0;
+    return !!sv[k] && sec[k] !== false;
+  };
   const [f, setF] = useState("");
   const [svc, setSvc] = useState("tutti");
   const { th, apply } = useSort({ col: "name", dir: 1 });
   const last = (c) => orders.filter((o) => String(o.clientId) === String(c.id)).map((o) => o.createdDate || "").sort().pop() || "";
   let rows = clients.filter((c) => (!f || `${c.name} ${c.account?.email} ${c.account?.phone}`.toLowerCase().includes(f.toLowerCase())));
-  if (svc !== "tutti") rows = rows.filter((c) => (svc === "biancheria" ? Object.keys(c.pricing).length > 0 : s.services[c.id]?.[svc]));
+  if (svc !== "tutti") rows = rows.filter((c) => has(c, svc));
   rows = apply(rows, { name: (c) => c.name.toLowerCase(), due: (c) => dueOf(c.id), last });
   return (
     <>
@@ -530,8 +538,8 @@ function ClientsPage({ s, clients, dueOf, setSel, sel, data, orders, setModal })
             return (
               <tr key={c.id} onClick={() => setSel({ k: "client", id: c.id })} className={`cursor-pointer hover:bg-gray-50 ${sel?.k === "client" && String(sel.id) === String(c.id) ? "bg-blue-50/50" : ""}`}>
                 <Td><b>{c.name}</b> {!c.userId && <Pill c="bg-amber-50 text-amber-800">invito in attesa</Pill>}<div className="text-[11px] text-gray-400">{c.account?.email}</div></Td>
-                <Td><span className="flex gap-1 flex-wrap">{Object.keys(c.pricing).length > 0 && <Pill>biancheria</Pill>}{sv.pulizie && <Pill>pulizie</Pill>}{sv.guida && <Pill>guida</Pill>}</span></Td>
-                <Td>{sv.pulizie ? (P.modeOf(s, c.id) === "host" ? <Pill c="bg-blue-50 text-blue-700">Host</Pill> : "Lavanderia") : "—"}</Td>
+                <Td><span className="flex gap-1 flex-wrap">{has(c, "biancheria") && <Pill>biancheria</Pill>}{has(c, "pulizie") && <Pill>pulizie</Pill>}{has(c, "guida") && <Pill>guida</Pill>}{!has(c, "biancheria") && !has(c, "pulizie") && !has(c, "guida") && <span className="text-xs text-gray-400">nessuno</span>}</span></Td>
+                <Td>{has(c, "pulizie") ? (P.modeOf(s, c.id) === "host" ? <Pill c="bg-blue-50 text-blue-700">Host</Pill> : "Lavanderia") : "—"}</Td>
                 <Td className="text-xs">{c.account?.phone || "—"}</Td>
                 <Td className="text-xs">{dm(last(c))}</Td>
                 <Td>{dueOf(c.id) ? <b>{euro(dueOf(c.id))}</b> : "—"}</Td>
@@ -665,30 +673,8 @@ function InterfacesPage({ s, clients, C, as, setAs, renderAs, sectionsOf, setSvc
         </div>
         <div className="space-y-3">
           {c && (
-            <Card title={`Cosa vede ${c.name}`}>
-              <div className="text-[11px] font-bold text-gray-400 uppercase mb-1">Sezioni visibili nella sua app</div>
-              {SECTIONS.map(([k, l]) => {
-                const active = k === "pulizie" ? s.services[c.id]?.pulizie : k === "guida" ? s.services[c.id]?.guida : true;
-                return (
-                  <div key={k} className="flex items-center justify-between py-2 border-t border-gray-100 first:border-0 text-sm">
-                    <span>{l}{!active && <span className="text-[11px] text-gray-400"> · servizio non attivo</span>}</span>
-                    <Sw on={sec[k] !== false} label={l} onClick={() => setSvc(c, "sections", { ...sec, [k]: sec[k] === false }, `sezione ${l} ${sec[k] === false ? "visibile" : "nascosta"} nella sua app`)} />
-                  </div>
-                );
-              })}
-              <div className="text-[11px] font-bold text-gray-400 uppercase mt-4 mb-1">Servizi attivi</div>
-              <div className="flex items-center justify-between py-2 border-t border-gray-100 text-sm">
-                <span>Servizio pulizie</span><Sw on={!!s.services[c.id]?.pulizie} label="Servizio pulizie" onClick={() => setSvc(c, "pulizie", !s.services[c.id]?.pulizie, `servizio pulizie ${s.services[c.id]?.pulizie ? "disattivato" : "attivato"}`)} />
-              </div>
-              <div className="flex items-center justify-between py-2 border-t border-gray-100 text-sm">
-                <span>Servizio guida ospiti</span><Sw on={!!s.services[c.id]?.guida} label="Guida ospiti" onClick={() => setSvc(c, "guida", !s.services[c.id]?.guida, `guida ospiti ${s.services[c.id]?.guida ? "disattivata" : "attivata"}`)} />
-              </div>
-              {s.services[c.id]?.pulizie && (
-                <div className="flex items-center justify-between py-2 border-t border-gray-100 text-sm">
-                  <span>Pulizie gestite da</span>
-                  <select value={P.modeOf(s, c.id)} onChange={(e) => setSvc(c, "mode", e.target.value, `pulizie gestite da ${e.target.value === "host" ? "host" : "lavanderia"}`)} className="border border-gray-300 rounded-lg px-2 py-1 text-sm bg-white"><option value="lavanderia">Lavanderia</option><option value="host">Host (sue addette)</option></select>
-                </div>
-              )}
+            <Card title={`Servizi di ${c.name}`}>
+              <ServicesEditor c={c} s={s} setSvc={setSvc} sec={sec} />
             </Card>
           )}
           <Card title="Come funziona">
@@ -708,7 +694,17 @@ function SidePanel(p) {
   const [addr, setAddr] = useState(null); // nuova struttura in compilazione
   const [tab, setTab] = useState(sel.tab || "profilo");
   useEffect(() => setTab(sel.tab || "profilo"), [sel.k, sel.id, sel.tab]);
-  const close = <button onClick={() => setSel(null)} className="float-right text-sm text-gray-500" aria-label="Chiudi">Chiudi ✕</button>;
+  // tornando indietro si ritrova la stessa scheda (es. Strutture)
+  const openFromClient = (next) => setSel({ ...next, from: { ...sel, tab } });
+  // Navigazione dentro il pannello: si può sempre tornare alla scheda di prima
+  const open = (next) => setSel({ ...next, from: sel });
+  const backLabel = (f) => (f.k === "client" ? C(f.id)?.name : f.k === "apt" ? A(f.id)?.name : f.k === "order" ? `Ordine #${f.id}` : f.k === "cleaner" ? W(f.id)?.name : f.k === "cleaning" ? "Pulizia" : "indietro");
+  const close = (
+    <div className="flex justify-between items-center mb-2 -mt-1">
+      {sel.from ? <button onClick={() => setSel(sel.from)} className="text-sm font-semibold text-blue-700" data-back>‹ {backLabel(sel.from)}</button> : <span />}
+      <button onClick={() => setSel(null)} className="text-sm text-gray-500" aria-label="Chiudi">Chiudi ✕</button>
+    </div>
+  );
   const wrap = (children) => <aside className="w-[420px] bg-white border-l border-gray-200 p-5 sticky top-[53px] overflow-y-auto" style={{ height: "calc(100vh - 53px)" }}>{close}{children}</aside>;
 
   if (sel.k === "client") {
@@ -754,30 +750,7 @@ function SidePanel(p) {
           <button onClick={delClient} className="mt-6 text-sm font-semibold text-rose-600">Elimina cliente</button>
         </>}
         {tab === "kit" && <KitEditor client={c} catalog={data.catalog || []} />}
-        {tab === "servizi" && (
-          <>
-            {[["pulizie", "Servizio pulizie"], ["guida", "Guida ospiti"]].map(([k, l]) => <div key={k} className="flex justify-between items-center py-2 border-t border-gray-100 first:border-0 text-sm"><span>{l}</span><Sw on={!!sv[k]} label={l} onClick={() => setSvc(c, k, !sv[k], `${l.toLowerCase()} ${sv[k] ? "disattivato" : "attivato"}`)} /></div>)}
-            {sv.pulizie && <div className="flex justify-between items-center py-2 border-t border-gray-100 text-sm"><span>Pulizie gestite da</span><select value={P.modeOf(s, c.id)} onChange={(e) => setSvc(c, "mode", e.target.value, `pulizie gestite da ${e.target.value === "host" ? "host" : "lavanderia"}`)} className="border border-gray-300 rounded-lg px-2 py-1 text-sm bg-white"><option value="lavanderia">Lavanderia</option><option value="host">Host</option></select></div>}
-            <div className="text-xs font-bold text-gray-500 mt-4 mb-1">Pacchetti veloci (senza biancheria)</div>
-            {[["entrambi", "Pulizie e guida ospiti", true, true], ["pulizie", "Solo pulizie", true, false], ["guida", "Solo guida ospiti", false, true]].map(([k, label, pul, gui]) => {
-              const on = !!sv.pulizie === pul && !!sv.guida === gui && sec.biancheria === false;
-              return (
-                <button key={k} data-preset={k} onClick={() => {
-                  const before = { key: "sections", value: sv.sections || null };
-                  P.setService(c.id, "pulizie", pul);
-                  P.setService(c.id, "guida", gui);
-                  P.setService(c.id, "sections", { ...sec, biancheria: false, riepilogo: false, pulizie: pul, guida: gui });
-                  record({ entity: "cliente", entityId: c.id, label: `${c.name}: ${label.toLowerCase()} (biancheria nascosta)`, op: "service", before });
-                }} className={`w-full mt-1.5 text-left border rounded-xl px-3 py-2 ${on ? "border-gray-900 bg-gray-50" : "border-gray-200 hover:border-gray-400"}`}>
-                  <span className="block text-sm font-semibold">{on ? "● " : ""}{label}</span>
-                  <span className="block text-[11px] text-gray-500">Nasconde Biancheria e Riepilogo: non serve il listino</span>
-                </button>
-              );
-            })}
-            <div className="text-xs font-bold text-gray-500 mt-4 mb-1">Sezioni visibili nella sua app</div>
-            {SECTIONS.map(([k, l]) => <div key={k} className="flex justify-between items-center py-2 border-t border-gray-100 text-sm"><span>{l}</span><Sw on={sec[k] !== false} label={l} onClick={() => setSvc(c, "sections", { ...sec, [k]: sec[k] === false }, `sezione ${l} ${sec[k] === false ? "visibile" : "nascosta"} nella sua app`)} /></div>)}
-          </>
-        )}
+        {tab === "servizi" && <ServicesEditor c={c} s={s} setSvc={setSvc} sec={sec} />}
         {tab === "strutture" && (
           <>
             {addrs.map((ad) => {
@@ -788,7 +761,7 @@ function SidePanel(p) {
                   {apt ? (
                     <span className="flex gap-3 mt-1">
                       <button className="text-xs text-blue-700 font-semibold" onClick={() => setModal({ k: "apt", id: apt.id })}>Apri la struttura (calendari, letti, accesso…)</button>
-                      <button className="text-xs text-gray-600 font-semibold" onClick={() => setSel({ k: "apt", id: apt.id })}>Riepilogo</button>
+                      <button className="text-xs text-gray-600 font-semibold" onClick={() => openFromClient({ k: "apt", id: apt.id })}>Riepilogo</button>
                     </span>
                   ) : (sv.pulizie || sv.guida) ? (
                     <button className="text-xs text-blue-700 font-semibold mt-1" onClick={() => {
@@ -801,7 +774,7 @@ function SidePanel(p) {
                 </div>
               );
             })}
-            {s.apartments.filter((a) => String(a.clientId) === String(c.id) && !a.addressId).map((a) => <button key={a.id} onClick={() => setSel({ k: "apt", id: a.id })} className="w-full text-left border border-gray-200 rounded-xl p-3 mb-2 text-sm"><b>{a.name}</b><div className="text-xs text-gray-500">{a.address || "senza indirizzo"} · solo pulizie/guida</div></button>)}
+            {s.apartments.filter((a) => String(a.clientId) === String(c.id) && !a.addressId).map((a) => <button key={a.id} onClick={() => openFromClient({ k: "apt", id: a.id })} className="w-full text-left border border-gray-200 rounded-xl p-3 mb-2 text-sm"><b>{a.name}</b><div className="text-xs text-gray-500">{a.address || "senza indirizzo"} · solo pulizie/guida</div></button>)}
             {!addrs.length && <div className="text-sm text-gray-400 mb-2">Nessuna struttura</div>}
             {addr ? (
               <div className="border border-gray-900 rounded-xl p-3 mt-2">
@@ -813,17 +786,10 @@ function SidePanel(p) {
             ) : <Btn onClick={() => setAddr({})} className="mt-1">+ Aggiungi struttura</Btn>}
           </>
         )}
-        {tab === "listino" && (
-          <>
-            <p className="text-xs text-gray-500 mb-2">Prezzo per pezzo. Lascia vuoto per togliere il capo dal suo listino.</p>
-            {(data.catalog || []).filter((it) => !it.clientId || String(it.clientId) === String(c.id)).map((it) => (
-              <Field key={it.id} label={it.name}><input type="number" step="0.01" min="0" defaultValue={c.pricing[it.id] ?? ""} placeholder="non nel listino" onBlur={(e) => { const v = e.target.value; const old = c.pricing[it.id]; if ((v === "" && old == null) || Number(v) === old) return; setPrice(c, it, v); }} className={inp} /></Field>
-            ))}
-          </>
-        )}
+        {tab === "listino" && <ClientListino c={c} catalog={data.catalog || []} setPrice={setPrice} go={p.go} />}
         {tab === "ordini" && <Btn pri className="mb-2" onClick={() => setModal({ k: "order", clientId: c.id })}>+ Nuovo ordine</Btn>}
         {tab === "ordini" && orders.filter((o) => String(o.clientId) === String(c.id)).sort((a, b) => b.id - a.id).slice(0, 30).map((o) => (
-          <button key={o.id} onClick={() => setSel({ k: "order", id: o.id })} className="w-full flex justify-between py-2 border-t border-gray-100 text-sm text-left"><span>#{o.id} · {dm(o.deliveryDate || o.createdDate)} <Pill c={STATUS[o.status]?.[1]}>{STATUS[o.status]?.[0]}</Pill></span><span>{euro(o.total)}{o.status === "consegnato" && o.paymentStatus === "da_pagare" ? " · da pagare" : ""}</span></button>
+          <button key={o.id} onClick={() => openFromClient({ k: "order", id: o.id })} className="w-full flex justify-between py-2 border-t border-gray-100 text-sm text-left"><span>#{o.id} · {dm(o.deliveryDate || o.createdDate)} <Pill c={STATUS[o.status]?.[1]}>{STATUS[o.status]?.[0]}</Pill></span><span>{euro(o.total)}{o.status === "consegnato" && o.paymentStatus === "da_pagare" ? " · da pagare" : ""}</span></button>
         ))}
       </>
     );
@@ -885,7 +851,7 @@ function SidePanel(p) {
         {r.damages ? <Field label="Danni"><span className="text-sm text-rose-700">{r.damages}</span></Field> : null}
         {(r.issues || []).map((i) => <Field key={i.id} label={i.type}><span className="text-sm text-rose-700">{i.text}</span></Field>)}
         {(r.notes || []).length > 0 && <div className="mt-3"><div className="text-xs font-bold text-gray-500 mb-1">Appunti</div>{r.notes.map((x) => <div key={x.id} className="text-sm py-1 border-t border-gray-100">{x.ask ? <b>Domanda: </b> : null}{x.text}<div className="text-[11px] text-gray-400">{x.by}</div></div>)}</div>}
-        <div className="flex gap-2 mt-3"><Btn onClick={() => setSel({ k: "apt", id: a.id })}>Apri appartamento</Btn></div>
+        <div className="flex gap-2 mt-3"><Btn onClick={() => open({ k: "apt", id: a.id })}>Apri appartamento</Btn></div>
       </>
     );
   }
@@ -903,7 +869,7 @@ function SidePanel(p) {
         <Field label="Di chi"><span className="text-sm">{w.ownerClientId ? C(w.ownerClientId)?.name : "Lavanderia"}</span></Field>
         {h && <Field label="Ore del mese"><span className="text-sm">{P.hm(h.totalMin)} ({h.count} pulizie, straordinari {P.hm(h.extraMin)})</span></Field>}
         <div className="text-xs font-bold text-gray-500 mt-3 mb-1">Prossimi turni</div>
-        {s.cleanings.filter((c) => c.cleanerId === w.id && !["fatta", "annullata"].includes(c.status)).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 10).map((c) => <button key={c.id} onClick={() => setSel({ k: "cleaning", id: c.id })} className="w-full flex justify-between py-1.5 border-t border-gray-100 text-sm text-left"><span>{dm(c.date)} · {A(c.apartmentId)?.name}</span><span className="text-xs text-gray-400">{c.guests ? `${c.guests} ospiti` : ""}</span></button>)}
+        {s.cleanings.filter((c) => c.cleanerId === w.id && !["fatta", "annullata"].includes(c.status)).sort((a, b) => a.date.localeCompare(b.date)).slice(0, 10).map((c) => <button key={c.id} onClick={() => open({ k: "cleaning", id: c.id })} className="w-full flex justify-between py-1.5 border-t border-gray-100 text-sm text-left"><span>{dm(c.date)} · {A(c.apartmentId)?.name}</span><span className="text-xs text-gray-400">{c.guests ? `${c.guests} ospiti` : ""}</span></button>)}
         <div className="flex gap-2 mt-3"><Btn onClick={() => viewAs("addetta", w.id)}>Vedi l'app come lei</Btn></div>
         <button className="mt-6 text-sm font-semibold text-rose-600" onClick={() => {
           const n = s.cleanings.filter((c) => c.cleanerId === w.id && !["fatta", "annullata"].includes(c.status)).length;
@@ -1223,6 +1189,198 @@ function TrashPage({ data, s, C, actions, say, audit, undo }) {
               <Td><Btn onClick={async () => { const res = await r.restore(); if (res && res.ok === false) say(res.error); else say(`${r.type} ripristinato`); }}>Ripristina</Btn></Td></tr>
           ))}</tbody>
         </Table>
+      )}
+    </>
+  );
+}
+
+// Servizi del cliente in una sola lista: accendi o spegni, e la sua app si aggiorna subito
+function ServicesEditor({ c, s, setSvc, sec }) {
+  const sv = s.services[c.id] || {};
+  const hasListino = Object.keys(c.pricing || {}).length > 0;
+  const rows = [
+    ["biancheria", "Biancheria", "Ordini di biancheria dal suo listino", sec.biancheria !== false, () => setSvc(c, "sections", { ...sec, biancheria: sec.biancheria === false }, `biancheria ${sec.biancheria === false ? "attivata" : "disattivata"}`)],
+    ["riepilogo", "Riepilogo spese", "Totali del mese e ordini da pagare", sec.riepilogo !== false, () => setSvc(c, "sections", { ...sec, riepilogo: sec.riepilogo === false }, `riepilogo spese ${sec.riepilogo === false ? "attivato" : "disattivato"}`)],
+    ["pulizie", "Pulizie", "Calendario pulizie dalle prenotazioni", !!sv.pulizie && sec.pulizie !== false, () => { const on = !(sv.pulizie && sec.pulizie !== false); P.setService(c.id, "sections", { ...sec, pulizie: on }); setSvc(c, "pulizie", on, `pulizie ${on ? "attivate" : "disattivate"}`); }],
+    ["guida", "Guida ospiti", "Pagina per gli ospiti con QR code", !!sv.guida && sec.guida !== false, () => { const on = !(sv.guida && sec.guida !== false); P.setService(c.id, "sections", { ...sec, guida: on }); setSvc(c, "guida", on, `guida ospiti ${on ? "attivata" : "disattivata"}`); }],
+  ];
+  return (
+    <div>
+      {rows.map(([k, l, d, on, toggle]) => (
+        <div key={k} className="flex justify-between items-center gap-3 py-2.5 border-t border-gray-100 first:border-0" data-service={k}>
+          <span><span className="block text-sm font-semibold text-gray-900">{l}</span><span className="block text-[11px] text-gray-500">{d}{k === "biancheria" && on && !hasListino ? " · manca il listino" : ""}</span></span>
+          <Sw on={on} label={l} onClick={toggle} />
+        </div>
+      ))}
+      {sv.pulizie && sec.pulizie !== false && (
+        <div className="flex justify-between items-center py-2.5 border-t border-gray-100 text-sm">
+          <span><span className="block font-semibold text-gray-900">Pulizie gestite da</span><span className="block text-[11px] text-gray-500">Host: assegna lui le sue addette</span></span>
+          <select value={P.modeOf(s, c.id)} onChange={(e) => setSvc(c, "mode", e.target.value, `pulizie gestite da ${e.target.value === "host" ? "host" : "lavanderia"}`)} className="border border-gray-300 rounded-lg px-2 py-1 text-sm bg-white"><option value="lavanderia">Lavanderia</option><option value="host">Host</option></select>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// =====================================================================
+// Listino del cliente: solo quello che ha, senza doppioni né righe vuote
+// =====================================================================
+const byCat = (a, b) => String(a.category || "").localeCompare(String(b.category || "")) || a.name.localeCompare(b.name);
+function ClientListino({ c, catalog, setPrice, go }) {
+  const [adding, setAdding] = useState(false);
+  const [pick, setPick] = useState("");
+  const [price, setPriceIn] = useState("");
+  const mine = catalog.filter((it) => c.pricing[it.id] !== undefined).sort(byCat);
+  const names = new Set(mine.map((it) => it.name.trim().toLowerCase()));
+  // articoli che si possono aggiungere: generali (o creati per lui), un nome una volta sola
+  const seen = new Set();
+  const avail = catalog
+    .filter((it) => (!it.clientId || String(it.clientId) === String(c.id)) && c.pricing[it.id] === undefined)
+    .sort((a, b) => (a.clientId ? 1 : 0) - (b.clientId ? 1 : 0) || byCat(a, b))
+    .filter((it) => { const k = it.name.trim().toLowerCase(); if (names.has(k) || seen.has(k)) return false; seen.add(k); return true; })
+    .sort(byCat);
+  const it = avail.find((x) => String(x.id) === pick);
+  return (
+    <div>
+      {!mine.length && <p className="text-sm text-gray-500 mb-2">Nessun articolo nel listino di {c.name}.</p>}
+      {mine.map((x) => (
+        <div key={x.id} className="flex items-center gap-2 py-2 border-t border-gray-100 first:border-0" data-listino-row>
+          <span className="flex-1 min-w-0"><span className="block text-sm font-semibold text-gray-900 truncate">{x.name}</span><span className="block text-[11px] text-gray-400">{x.category}{x.weightKg ? ` · ${String(x.weightKg).replace(".", ",")} kg` : ""}</span></span>
+          <span className="flex items-center gap-1"><input type="number" step="0.01" min="0" defaultValue={c.pricing[x.id]} onBlur={(e) => { const v = e.target.value; if (v === "" || Number(v) === c.pricing[x.id]) return; setPrice(c, x, v); }} className="border border-gray-300 rounded-lg px-2 py-1 text-sm w-20 text-right" aria-label={`Prezzo ${x.name}`} /><span className="text-xs text-gray-500">€</span></span>
+          <button onClick={() => window.confirm(`Togliere ${x.name} dal listino di ${c.name}?`) && setPrice(c, x, "")} className="w-7 h-7 rounded-full border border-gray-200 text-gray-500 text-sm" aria-label={`Togli ${x.name}`}>×</button>
+        </div>
+      ))}
+      {adding ? (
+        <div className="border border-gray-900 rounded-xl p-3 mt-3">
+          <div className="text-sm font-bold mb-2">Aggiungi al listino</div>
+          <select value={pick} onChange={(e) => { setPick(e.target.value); const x = avail.find((a) => String(a.id) === e.target.value); setPriceIn(x && x.price != null ? String(x.price) : ""); }} className={`${inp} mb-2`} aria-label="Articolo da aggiungere">
+            <option value="">Scegli dal listino generale…</option>
+            {avail.map((x) => <option key={x.id} value={x.id}>{x.category ? `${x.category} · ` : ""}{x.name}{x.price != null ? ` (${euro(x.price)})` : ""}</option>)}
+          </select>
+          {it && <div className="flex items-center gap-2 mb-2"><span className="text-xs text-gray-500 flex-1">Prezzo per {c.name}</span><input type="number" step="0.01" min="0" value={price} onChange={(e) => setPriceIn(e.target.value)} className="border border-gray-300 rounded-lg px-2 py-1 text-sm w-24 text-right" aria-label="Prezzo per il cliente" /><span className="text-xs">€</span></div>}
+          <div className="flex gap-2"><Btn onClick={() => { setAdding(false); setPick(""); }}>Annulla</Btn><Btn pri disabled={!it || price === ""} onClick={() => { setPrice(c, it, price); setAdding(false); setPick(""); }}>Aggiungi</Btn></div>
+          <button onClick={() => go("listino")} className="text-[11px] text-blue-700 font-semibold mt-2">Manca un articolo? Crealo nel Listino prezzi</button>
+        </div>
+      ) : <Btn pri className="mt-3" onClick={() => setAdding(true)} disabled={!avail.length}>+ Aggiungi al listino</Btn>}
+      {!avail.length && !adding && <p className="text-[11px] text-gray-400 mt-1">Ha già tutti gli articoli del listino generale.</p>}
+    </div>
+  );
+}
+
+// =====================================================================
+// Listino prezzi generale: tutto quello che offri, con peso, prezzo base e note
+// =====================================================================
+function CatalogPage({ data, clients, actions, say, record }) {
+  const catalog = data.catalog || [];
+  const general = catalog.filter((it) => !it.clientId).sort(byCat);
+  const custom = catalog.filter((it) => it.clientId).sort(byCat);
+  const cats = [...new Set(catalog.map((it) => it.category).filter(Boolean))].sort();
+  const [form, setForm] = useState(null);
+  const [assign, setAssign] = useState(null); // {id, sel:{clientId:price}}
+  const [q, setQ] = useState("");
+  const usedBy = (it) => clients.filter((c) => c.pricing[it.id] !== undefined);
+  const upd = async (it, fields, label) => {
+    const r = await actions.updateCatalogItem(it.id, fields);
+    if (r && r.ok === false) return say(r.error);
+    record({ entity: "listino", entityId: it.id, label: `Listino: ${it.name} · ${label}`, op: "catalog.update" });
+  };
+  const create = async () => {
+    if (!form.name?.trim() || !form.category?.trim()) return say("Scrivi nome e categoria");
+    const r = await actions.createCatalogItem(form);
+    if (r && r.ok === false) return say(r.error);
+    record({ entity: "listino", entityId: r.id || "", label: `Listino: nuovo articolo ${form.name}`, op: "catalog.create" });
+    setForm(null);
+  };
+  const del = async (it) => {
+    const n = usedBy(it).length;
+    if (!window.confirm(`Eliminare "${it.name}" dal listino?${n ? ` È nel listino di ${n} clienti: verrà tolto anche a loro.` : ""}`)) return;
+    const r = await actions.deleteCatalogItem(it.id);
+    if (r && r.ok === false) say(r.ok === false && /foreign|violates/i.test(r.error) ? "È già stato usato in ordini: non si può eliminare." : r.error);
+  };
+  const shown = general.filter((it) => !q || `${it.name} ${it.category}`.toLowerCase().includes(q.toLowerCase()));
+  const groups = [...new Set(shown.map((it) => it.category || "Altro"))];
+  const cell = "border border-transparent hover:border-gray-300 focus:border-gray-400 rounded-md px-1.5 py-1 text-sm bg-transparent";
+  return (
+    <>
+      <div className="flex items-start justify-between gap-4">
+        <H t="Listino prezzi" sub="Tutto quello che offri, valido per tutti: peso, prezzo base e note. Da qui lo aggiungi ai clienti con il loro prezzo." />
+        <Btn pri onClick={() => setForm({ category: cats[0] || "", weightKg: "", price: "" })}>+ Nuovo articolo</Btn>
+      </div>
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Cerca tra ${general.length} articoli`} className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm w-72 mb-3" />
+      {form && (
+        <div className="bg-white border border-gray-900 rounded-xl p-4 mb-4 grid grid-cols-[2fr_1.4fr_0.8fr_0.8fr_2fr_auto] gap-2 items-end" data-new-item>
+          <label className="text-xs text-gray-500">Nome *<input value={form.name || ""} onChange={(e) => setForm({ ...form, name: e.target.value })} className={inp} aria-label="Nome articolo" /></label>
+          <label className="text-xs text-gray-500">Categoria *<input list="cats" value={form.category || ""} onChange={(e) => setForm({ ...form, category: e.target.value })} className={inp} aria-label="Categoria" /><datalist id="cats">{cats.map((c) => <option key={c} value={c} />)}</datalist></label>
+          <label className="text-xs text-gray-500">Peso kg<input type="number" step="0.01" min="0" value={form.weightKg} onChange={(e) => setForm({ ...form, weightKg: e.target.value })} className={inp} aria-label="Peso" /></label>
+          <label className="text-xs text-gray-500">Prezzo base €<input type="number" step="0.01" min="0" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} className={inp} aria-label="Prezzo base" /></label>
+          <label className="text-xs text-gray-500">Note<input value={form.description || ""} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="es. 240×280, cotone" className={inp} aria-label="Note" /></label>
+          <span className="flex gap-2"><Btn onClick={() => setForm(null)}>Annulla</Btn><Btn pri onClick={create}>Salva</Btn></span>
+        </div>
+      )}
+      <Table>
+        <thead><tr><Th>Articolo</Th><Th w={90}>Peso kg</Th><Th w={110}>Prezzo base</Th><Th>Note</Th><Th w={110}>Clienti</Th><Th w={230}> </Th></tr></thead>
+        <tbody>{groups.map((g) => (
+          <React.Fragment key={g}>
+            <tr><td colSpan={6} className="bg-gray-50 px-3 py-1.5 text-[11px] font-bold uppercase tracking-wide text-gray-500">{g}</td></tr>
+            {shown.filter((it) => (it.category || "Altro") === g).map((it) => {
+              const users = usedBy(it);
+              return (
+                <React.Fragment key={it.id}>
+                  <tr data-catalog-row>
+                    <Td><input defaultValue={it.name} onBlur={(e) => e.target.value.trim() && e.target.value !== it.name && upd(it, { name: e.target.value.trim() }, `nome → ${e.target.value}`)} className={`${cell} font-semibold w-full`} aria-label={`Nome ${it.name}`} /></Td>
+                    <Td><input type="number" step="0.01" min="0" defaultValue={it.weightKg || ""} onBlur={(e) => Number(e.target.value) !== it.weightKg && upd(it, { weightKg: e.target.value }, `peso → ${e.target.value} kg`)} className={`${cell} w-20`} aria-label={`Peso ${it.name}`} /></Td>
+                    <Td><input type="number" step="0.01" min="0" defaultValue={it.price ?? ""} placeholder="—" onBlur={(e) => String(e.target.value) !== String(it.price ?? "") && upd(it, { price: e.target.value }, `prezzo base → ${e.target.value ? euro(e.target.value) : "nessuno"}`)} className={`${cell} w-24`} aria-label={`Prezzo base ${it.name}`} /></Td>
+                    <Td><input defaultValue={it.description || ""} placeholder="—" onBlur={(e) => e.target.value !== (it.description || "") && upd(it, { description: e.target.value }, "note")} className={`${cell} w-full`} aria-label={`Note ${it.name}`} /></Td>
+                    <Td className="text-xs">{users.length ? `${users.length} ${users.length === 1 ? "cliente" : "clienti"}` : <span className="text-gray-400">nessuno</span>}</Td>
+                    <Td><span className="flex gap-2 items-center whitespace-nowrap"><Btn onClick={() => setAssign(assign && assign.id === it.id ? null : { id: it.id, sel: {} })}>Aggiungi a clienti</Btn><button onClick={() => del(it)} className="text-xs text-rose-600 font-semibold">Elimina</button></span></Td>
+                  </tr>
+                  {assign && assign.id === it.id && (
+                    <tr><td colSpan={6} className="bg-gray-50 px-4 py-3">
+                      <div className="text-xs font-bold text-gray-600 mb-2">Aggiungi "{it.name}" al listino di:</div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {clients.map((c) => {
+                          const has = c.pricing[it.id] !== undefined;
+                          const on = assign.sel[c.id] !== undefined;
+                          return (
+                            <label key={c.id} className={`flex items-center gap-2 border rounded-lg px-2 py-1.5 text-sm bg-white ${has ? "opacity-60" : ""}`}>
+                              <input type="checkbox" disabled={has} checked={has || on} onChange={(e) => { const sel = { ...assign.sel }; if (e.target.checked) sel[c.id] = it.price ?? ""; else delete sel[c.id]; setAssign({ ...assign, sel }); }} aria-label={`Aggiungi a ${c.name}`} />
+                              <span className="flex-1 truncate">{c.name}</span>
+                              {has ? <span className="text-xs text-gray-500">{euro(c.pricing[it.id])}</span> : on && <input type="number" step="0.01" min="0" value={assign.sel[c.id]} onChange={(e) => setAssign({ ...assign, sel: { ...assign.sel, [c.id]: e.target.value } })} className="border border-gray-300 rounded px-1 py-0.5 text-xs w-16 text-right" aria-label={`Prezzo per ${c.name}`} />}
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <div className="flex gap-2 mt-3">
+                        <Btn onClick={() => setAssign(null)}>Annulla</Btn>
+                        <Btn pri disabled={!Object.keys(assign.sel).length || Object.values(assign.sel).some((v) => v === "")} onClick={async () => {
+                          for (const [cid, pr] of Object.entries(assign.sel)) await actions.setClientPrice(clients.find((c) => String(c.id) === String(cid)).id, it.id, Number(pr));
+                          record({ entity: "listino", entityId: it.id, label: `${it.name} aggiunto al listino di ${Object.keys(assign.sel).length} clienti`, op: "catalog.assign" });
+                          setAssign(null); say("Aggiunto ai clienti scelti");
+                        }}>Aggiungi ai clienti scelti</Btn>
+                      </div>
+                    </td></tr>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </React.Fragment>
+        ))}</tbody>
+      </Table>
+      {custom.length > 0 && (
+        <div className="mt-6">
+          <div className="text-sm font-bold text-gray-700 mb-1">Articoli creati per un solo cliente</div>
+          <p className="text-xs text-gray-500 mb-2">Se ti serve per altri clienti, rendilo generale: resta anche nel listino di chi lo ha già.</p>
+          <Table>
+            <thead><tr><Th>Articolo</Th><Th>Cliente</Th><Th w={90}>Peso kg</Th><Th w={260}> </Th></tr></thead>
+            <tbody>{custom.map((it) => {
+              const dup = general.find((g) => g.name.trim().toLowerCase() === it.name.trim().toLowerCase());
+              return (
+                <tr key={it.id}><Td><b>{it.name}</b> <span className="text-[11px] text-gray-400">{it.category}</span>{dup && <div className="text-[11px] text-amber-700">Esiste già uguale nel listino generale</div>}</Td><Td>{clients.find((c) => String(c.id) === String(it.clientId))?.name || "—"}</Td><Td>{it.weightKg || "—"}</Td>
+                  <Td><Btn onClick={() => upd(it, { clientId: null }, "reso generale")}>Rendi generale</Btn></Td></tr>
+              );
+            })}</tbody>
+          </Table>
+        </div>
       )}
     </>
   );

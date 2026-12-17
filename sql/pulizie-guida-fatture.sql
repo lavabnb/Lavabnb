@@ -459,6 +459,9 @@ alter table clients alter column user_id drop not null;
 alter table clients add column if not exists deleted_at timestamptz;
 alter table client_addresses add column if not exists deleted_at timestamptz;
 alter table orders add column if not exists deleted_at timestamptz;
+-- (aggiornamento dic 2026) listino generale: prezzo base e note per ogni articolo
+alter table catalog_items add column if not exists price numeric;
+alter table catalog_items add column if not exists description text;
 do $$
 begin
   if exists (select 1 from pg_class where relname = 'clients' and relnamespace = 'public'::regnamespace and relrowsecurity) then

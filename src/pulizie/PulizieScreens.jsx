@@ -1807,6 +1807,16 @@ export function ApartmentSettings({ apt, cleaners, onBack, admin, clientName, on
 // HOST: Guida ospiti (modificabile)
 // =====================================================================
 const SECTION_ICONS = { key: KeyRound, wifi: Wifi, temp: Thermometer, trash: Trash2, out: LogOut, info: Info, car: Car };
+function iconForTitle(t = "") {
+  const x = String(t).toLowerCase();
+  if (/wi-?fi|internet|rete/.test(x)) return "wifi";
+  if (/chiav|accesso|codice|ingresso|check-?in|arrivo|cassetta/.test(x)) return "key";
+  if (/riscald|termo|clima|aria cond|caldaia|acqua calda/.test(x)) return "temp";
+  if (/spazzatura|rifiuti|differenziata|immondizia/.test(x)) return "trash";
+  if (/check-?out|partenza|uscita/.test(x)) return "out";
+  if (/parchegg|auto|garage|posto macchina/.test(x)) return "car";
+  return "info";
+}
 function SectionIcon({ name, size = 18, className = "" }) {
   const I = SECTION_ICONS[name] || Info;
   return <I size={size} className={className} />;
@@ -2271,25 +2281,18 @@ function EditItem({ kind, item, guide, onSave, onClose, videoLimits }) {
   const commit = () => {
     if (!String(f[def.required] || "").trim()) return setErr("Compila il campo obbligatorio.");
     const list = guide[def.list];
-    onSave({ [def.list]: item ? list.map((x) => (x.id === item.id ? f : x)) : [...list, f] });
+    // l'icona non si sceglie più: si ricava dal titolo (Wi-Fi, accesso, riscaldamento…)
+    const v = kind === "section" ? { ...f, icon: iconForTitle(f.title) } : f;
+    onSave({ [def.list]: item ? list.map((x) => (x.id === item.id ? v : x)) : [...list, v] });
     onClose();
   };
   const remove = () => { onSave({ [def.list]: guide[def.list].filter((x) => x.id !== item.id) }); onClose(); };
   return (
     <div className="flex flex-col h-full">
       <div className="flex-1 overflow-y-auto px-6 pt-5 pb-6">
-        <Header title={item ? `Modifica ${def.title}` : `Nuovo ${def.title}`} onBack={onClose} />
+        <Header title={item ? `Modifica ${def.title}` : `${["section", "emergency"].includes(kind) ? "Nuova" : "Nuovo"} ${def.title}`} onBack={onClose} />
         {kind === "section" && (
           <>
-            <Field label="Icona">
-              <span className="flex gap-2 flex-wrap">
-                {Object.keys(SECTION_ICONS).map((k) => (
-                  <button type="button" key={k} onClick={() => setF({ ...f, icon: k })} className={`w-11 h-11 rounded-xl border flex items-center justify-center ${f.icon === k ? "border-gray-900 bg-gray-900 text-white" : "border-gray-200 text-gray-600"}`}>
-                    <SectionIcon name={k} />
-                  </button>
-                ))}
-              </span>
-            </Field>
             <Field label="Titolo *"><Input placeholder="Wi-Fi" value={f.title} onChange={set("title")} /></Field>
             <Field label="Testo per l'ospite"><TextArea placeholder="Rete: CasaMestre_5G · Password: benvenuti2026" value={f.text} onChange={set("text")} /></Field>
             <VideoField value={f} onChange={(v) => setF({ ...f, ...v })} limits={videoLimits} />

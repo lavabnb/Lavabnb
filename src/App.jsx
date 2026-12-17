@@ -6932,6 +6932,8 @@ function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
 }
 
 function ClienteView({ data, client, actions, preview }) {
+  const pzv = usePulizie();
+  const svc = pzv.services[client.id] || {};
   const needsProfile =
     !client.account.phone ||
     !client.account.deliveryAddress ||
@@ -6946,7 +6948,8 @@ function ClienteView({ data, client, actions, preview }) {
     );
   }
 
-  if (Object.keys(client.pricing).length === 0) {
+  // Senza listino si aspetta l'attivazione, a meno che il cliente usi solo pulizie e/o guida
+  if (Object.keys(client.pricing).length === 0 && !svc.pulizie && !svc.guida) {
     return <WaitingActivationScreen clientName={client.name} onLogout={actions.logout} />;
   }
 

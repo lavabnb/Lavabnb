@@ -713,7 +713,7 @@ function SidePanel(p) {
     const sv = s.services[c.id] || {};
     const addrs = (data.addresses || []).filter((a) => String(a.clientId) === String(c.id));
     const sec = sectionsOf(c.id);
-    const T = [["profilo", "Profilo"], ["servizi", "Servizi"], ["strutture", "Strutture"], ["listino", "Listino"], ...(sv.pulizie ? [["kit", "Kit"]] : []), ["ordini", "Ordini"]];
+    const T = [["profilo", "Profilo"], ["servizi", "Servizi"], ["strutture", "Strutture"], ["listino", "Listino"], ["kit", "Kit"], ["ordini", "Ordini"]];
     const delClient = async () => {
       if (!window.confirm(`Eliminare ${c.name}? Non potrà più entrare nell'app. Resta nel Cestino 7 giorni con strutture, listino e ordini: puoi ripristinarlo da lì.`)) return;
       const r = await actions.deleteClient(c.id);
@@ -1212,6 +1212,21 @@ function ServicesEditor({ c, s, setSvc, sec }) {
           <Sw on={on} label={l} onClick={toggle} />
         </div>
       ))}
+      {(() => {
+        const kit = P.kitOf(s, c.id);
+        const n = (kit && kit.target) || 4;
+        const setN = (v) => { const t = Math.max(1, Math.min(20, v)); P.setKitSettings(c.id, { ...(kit || {}), target: t }); };
+        return (
+          <div className="flex justify-between items-center gap-3 py-2.5 border-t border-gray-100" data-service="kit">
+            <span><span className="block text-sm font-semibold text-gray-900">Kit da tenere in casa</span><span className="block text-[11px] text-gray-500">Numero massimo di cambi completi dal cliente{kit && Object.keys(kit.comp || {}).length ? "" : " · composizione nella scheda Kit"}</span></span>
+            <span className="flex items-center gap-1.5">
+              <button onClick={() => setN(n - 1)} className="w-7 h-7 rounded-full border border-gray-300 text-sm" aria-label="Un kit in meno">−</button>
+              <b className="w-6 text-center" data-kit-target>{n}</b>
+              <button onClick={() => setN(n + 1)} className="w-7 h-7 rounded-full border border-gray-300 text-sm" aria-label="Un kit in più">+</button>
+            </span>
+          </div>
+        );
+      })()}
       {sv.pulizie && sec.pulizie !== false && (
         <div className="flex justify-between items-center py-2.5 border-t border-gray-100 text-sm">
           <span><span className="block font-semibold text-gray-900">Pulizie gestite da</span><span className="block text-[11px] text-gray-500">Host: assegna lui le sue addette</span></span>
@@ -1303,7 +1318,7 @@ function CatalogPage({ data, clients, actions, say, record }) {
   return (
     <>
       <div className="flex items-start justify-between gap-4">
-        <H t="Listino prezzi" sub="Tutto quello che offri, valido per tutti: peso, prezzo base e note. Da qui lo aggiungi ai clienti con il loro prezzo." />
+        <H t="Listino prezzi" sub="Tutto quello che offri: peso, prezzo base e note. Il prezzo base è solo il punto di partenza: ogni cliente ha il suo prezzo, e cambiarlo qui non tocca quelli già dati." />
         <Btn pri onClick={() => setForm({ category: cats[0] || "", weightKg: "", price: "" })}>+ Nuovo articolo</Btn>
       </div>
       <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Cerca tra ${general.length} articoli`} className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm w-72 mb-3" />
@@ -1332,11 +1347,12 @@ function CatalogPage({ data, clients, actions, say, record }) {
                     <Td><input type="number" step="0.01" min="0" defaultValue={it.price ?? ""} placeholder="—" onBlur={(e) => String(e.target.value) !== String(it.price ?? "") && upd(it, { price: e.target.value }, `prezzo base → ${e.target.value ? euro(e.target.value) : "nessuno"}`)} className={`${cell} w-24`} aria-label={`Prezzo base ${it.name}`} /></Td>
                     <Td><input defaultValue={it.description || ""} placeholder="—" onBlur={(e) => e.target.value !== (it.description || "") && upd(it, { description: e.target.value }, "note")} className={`${cell} w-full`} aria-label={`Note ${it.name}`} /></Td>
                     <Td className="text-xs">{users.length ? `${users.length} ${users.length === 1 ? "cliente" : "clienti"}` : <span className="text-gray-400">nessuno</span>}</Td>
-                    <Td><span className="flex gap-2 items-center whitespace-nowrap"><Btn onClick={() => setAssign(assign && assign.id === it.id ? null : { id: it.id, sel: {} })}>Aggiungi a clienti</Btn><button onClick={() => del(it)} className="text-xs text-rose-600 font-semibold">Elimina</button></span></Td>
+                    <Td><span className="flex gap-2 items-center whitespace-nowrap"><Btn onClick={() => setAssign(assign && assign.id === it.id ? null : { id: it.id, sel: {} })}>Prezzi clienti</Btn><button onClick={() => del(it)} className="text-xs text-rose-600 font-semibold">Elimina</button></span></Td>
                   </tr>
                   {assign && assign.id === it.id && (
                     <tr><td colSpan={6} className="bg-gray-50 px-4 py-3">
-                      <div className="text-xs font-bold text-gray-600 mb-2">Aggiungi "{it.name}" al listino di:</div>
+                      <div className="text-xs font-bold text-gray-600 mb-1">"{it.name}": prezzo di ogni cliente</div>
+                      <div className="text-[11px] text-gray-500 mb-2">Spunta i clienti a cui aggiungerlo. Per chi lo ha già puoi cambiare il suo prezzo. Il prezzo base non cambia i prezzi dei clienti.</div>
                       <div className="grid grid-cols-3 gap-2">
                         {clients.map((c) => {
                           const has = c.pricing[it.id] !== undefined;
@@ -1345,7 +1361,7 @@ function CatalogPage({ data, clients, actions, say, record }) {
                             <label key={c.id} className={`flex items-center gap-2 border rounded-lg px-2 py-1.5 text-sm bg-white ${has ? "opacity-60" : ""}`}>
                               <input type="checkbox" disabled={has} checked={has || on} onChange={(e) => { const sel = { ...assign.sel }; if (e.target.checked) sel[c.id] = it.price ?? ""; else delete sel[c.id]; setAssign({ ...assign, sel }); }} aria-label={`Aggiungi a ${c.name}`} />
                               <span className="flex-1 truncate">{c.name}</span>
-                              {has ? <span className="text-xs text-gray-500">{euro(c.pricing[it.id])}</span> : on && <input type="number" step="0.01" min="0" value={assign.sel[c.id]} onChange={(e) => setAssign({ ...assign, sel: { ...assign.sel, [c.id]: e.target.value } })} className="border border-gray-300 rounded px-1 py-0.5 text-xs w-16 text-right" aria-label={`Prezzo per ${c.name}`} />}
+                              {has ? <span className="flex items-center gap-1"><input type="number" step="0.01" min="0" defaultValue={c.pricing[it.id]} onBlur={async (e) => { const v = e.target.value; if (v === "" || Number(v) === c.pricing[it.id]) return; await actions.setClientPrice(c.id, it.id, Number(v)); record({ entity: "cliente", entityId: c.id, label: `${c.name}: ${it.name} → ${euro(v)}`, op: "client.price", before: { itemId: it.id, price: c.pricing[it.id] } }); }} className="border border-gray-300 rounded px-1 py-0.5 text-xs w-16 text-right" aria-label={`Prezzo di ${c.name}`} /><span className="text-xs">€</span></span> : on && <input type="number" step="0.01" min="0" value={assign.sel[c.id]} onChange={(e) => setAssign({ ...assign, sel: { ...assign.sel, [c.id]: e.target.value } })} className="border border-gray-300 rounded px-1 py-0.5 text-xs w-16 text-right" aria-label={`Prezzo per ${c.name}`} />}
                             </label>
                           );
                         })}

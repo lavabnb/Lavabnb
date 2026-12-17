@@ -6601,7 +6601,8 @@ function ClientYearDashboard({ client, orders, onOpenOrder }) {
 }
 
 function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
-  const [tab, setTab] = useState("ordini");
+  // si apre sulla prima sezione: Pulizie, poi Guida, Biancheria, Riepilogo, Messaggi
+  const [tab, setTab] = useState(null);
   if (contactRef) contactRef.current = () => setTab("messaggi");
   const [subScreen, setSubScreen] = useState("dashboard");
   const [detailOrderId, setDetailOrderId] = useState(null);
@@ -6652,34 +6653,43 @@ function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
   // Sezioni che la lavanderia ha scelto di mostrare a questo cliente (dal CRM); di base tutte
   const shown = { biancheria: true, riepilogo: true, pulizie: true, guida: true, ...(extra.sections || {}) };
   const bottomItems = [
-    ...(shown.biancheria !== false ? [{ key: "ordini", label: "Biancheria", icon: <Shirt size={18} /> }] : []),
-    ...(shown.riepilogo !== false ? [{ key: "riepilogo", label: "Riepilogo", icon: <BarChart3 size={18} /> }] : []),
     ...(extra.pulizie && shown.pulizie !== false ? [{ key: "pulizie", label: "Pulizie", icon: <Sparkles size={18} />, badge: (pendingReview(pulizieState, client.id) ? 1 : 0) + pulizieState.notifications.filter((n) => n.to === `client:${client.id}` && !n.read && ["segnalazione", "conferma", "prenotazione", "info"].includes(n.kind)).length }] : []),
     ...(extra.guida && shown.guida !== false
       ? [{ key: "guida", label: "Guida", icon: <BookOpen size={18} />, badge: pulizieState.requests.filter((r) => r.status === "nuova" && pulizieState.apartments.some((a) => a.id === r.apartmentId && a.clientId === client.id)).length }]
       : []),
+    ...(shown.biancheria !== false ? [{ key: "ordini", label: "Biancheria", icon: <Shirt size={18} /> }] : []),
+    ...(shown.riepilogo !== false ? [{ key: "riepilogo", label: "Riepilogo", icon: <BarChart3 size={18} /> }] : []),
     { key: "messaggi", label: "Messaggi", icon: <MessageSquare size={18} /> },
   ];
+  const tabNow = tab && bottomItems.some((it) => it.key === tab) ? tab : bottomItems[0]?.key || "messaggi";
+  // "Primi passi": si vedono nella prima sezione che il cliente apre
+  const firstSteps = [
+          shown.biancheria !== false && { key: "strutture", title: "Aggiungi le tue strutture", text: "Indirizzo, piano e citofono di ogni appartamento", done: myAddresses.length > 0, go: () => setSubScreen("addresses") },
+          shown.biancheria !== false && { key: "ordine", title: "Fai il primo ordine", text: "Scegli i capi e quando consegnarli", done: myOrders.length > 0, go: () => setSubScreen("newOrder") },
+          extra.pulizie && shown.pulizie !== false && { key: "calendario", title: "Collega il calendario delle prenotazioni", text: "Così le pulizie si creano da sole", done: pulizieState.apartments.some((a) => a.clientId === client.id && a.icalLinks.length > 0), go: () => setTab("pulizie") },
+          extra.guida && shown.guida !== false && { key: "guida", title: "Prepara la guida per gli ospiti", text: "Wi-Fi, arrivo e consigli in una pagina", done: pulizieState.apartments.some((a) => a.clientId === client.id && ((pulizieState.guides[a.id] || {}).sections || []).length > 0), go: () => setTab("guida") },
+        ];
 
   // Se la sezione aperta è stata nascosta, si passa alla prima disponibile
   useEffect(() => {
-    if (!bottomItems.some((it) => it.key === tab)) setTab(bottomItems[0]?.key || "messaggi");
+    if (!tab || !bottomItems.some((it) => it.key === tab)) setTab(bottomItems[0]?.key || "messaggi");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown.biancheria, shown.riepilogo, shown.pulizie, shown.guida, extra.pulizie, extra.guida]);
 
-  if ((tab === "pulizie" && extra.pulizie && shown.pulizie !== false) || (tab === "guida" && extra.guida && shown.guida !== false)) {
+  if ((tabNow === "pulizie" && extra.pulizie && shown.pulizie !== false) || (tabNow === "guida" && extra.guida && shown.guida !== false)) {
     return (
       <div className="flex flex-col h-full relative">
         <div className="flex-1 overflow-y-auto">
-          {tab === "pulizie" ? <PulizieHostScreen client={client} /> : <GuidaHostScreen client={client} />}
+          {tabNow === bottomItems[0]?.key && <div className="px-6 pt-5 -mb-3"><FirstSteps steps={firstSteps} /></div>}
+          {tabNow === "pulizie" ? <PulizieHostScreen client={client} /> : <GuidaHostScreen client={client} />}
         </div>
-        <BottomNav items={bottomItems} active={tab} onChange={setTab} />
+        <BottomNav items={bottomItems} active={tabNow} onChange={setTab} />
         <RatingPrompt client={client} />
       </div>
     );
   }
 
-  if (tab === "messaggi") {
+  if (tabNow === "messaggi") {
     return (
       <div className="flex flex-col h-full">
         <div className="flex-1 overflow-y-auto">
@@ -6691,7 +6701,7 @@ function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
           )}
           <MessaggiScreen notifications={myNotifications} />
         </div>
-        <BottomNav items={bottomItems} active={tab} onChange={setTab} />
+        <BottomNav items={bottomItems} active={tabNow} onChange={setTab} />
       </div>
     );
   }
@@ -6720,7 +6730,7 @@ function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
           </div>
           <BottomNav
             items={bottomItems}
-            active={tab}
+            active={tabNow}
             onChange={(k) => {
               setDetailOrderId(null);
               setSubScreen("dashboard");
@@ -6732,7 +6742,7 @@ function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
     }
   }
 
-  if (tab === "riepilogo") {
+  if (tabNow === "riepilogo") {
     return (
       <div className="flex flex-col h-full">
         <div className="flex-1 overflow-y-auto">
@@ -6740,7 +6750,7 @@ function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
         </div>
         <BottomNav
           items={bottomItems}
-          active={tab}
+          active={tabNow}
           onChange={(k) => {
             setSubScreen("dashboard");
             setTab(k);
@@ -6859,12 +6869,7 @@ function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
           <Home size={13} /> Le mie strutture ({(data.addresses || []).filter((a) => a.clientId === client.id).length})
         </button>
         <p className="text-gray-500 mt-1 mb-5">Gestisci i tuoi ordini di biancheria</p>
-        <FirstSteps steps={[
-          { key: "strutture", title: "Aggiungi le tue strutture", text: "Indirizzo, piano e citofono di ogni appartamento", done: myAddresses.length > 0, go: () => setSubScreen("addresses") },
-          { key: "ordine", title: "Fai il primo ordine", text: "Scegli i capi e quando consegnarli", done: myOrders.length > 0, go: () => setSubScreen("newOrder") },
-          extra.pulizie && shown.pulizie !== false && { key: "calendario", title: "Collega il calendario delle prenotazioni", text: "Così le pulizie si creano da sole", done: pulizieState.apartments.some((a) => a.clientId === client.id && a.icalLinks.length > 0), go: () => setTab("pulizie") },
-          extra.guida && shown.guida !== false && { key: "guida", title: "Prepara la guida per gli ospiti", text: "Wi-Fi, arrivo e consigli in una pagina", done: pulizieState.apartments.some((a) => a.clientId === client.id && ((pulizieState.guides[a.id] || {}).sections || []).length > 0), go: () => setTab("guida") },
-        ]} />
+        <FirstSteps steps={firstSteps} />
         <Coach id="home" steps={[
           { target: "primi-passi", title: "Da dove iniziare", text: "Segui questi passi: ognuno ti porta nel posto giusto e ti spiega cosa fare." },
           { target: "nuovo-ordine", title: "Nuovo ordine", text: "Da qui ordini la biancheria quando vuoi." },
@@ -6926,7 +6931,7 @@ function ClienteDashboard({ data, client, actions, onHelp, contactRef }) {
         ))}
       </div>
 
-      <BottomNav items={bottomItems} active={tab} onChange={setTab} />
+      <BottomNav items={bottomItems} active={tabNow} onChange={setTab} />
     </div>
   );
 }

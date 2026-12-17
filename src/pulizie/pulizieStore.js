@@ -406,6 +406,16 @@ export function bonusesOf(s, cleanerId) {
 export function addCleaner({ name, email, phone, ownerClientId = null }) {
   update((s) => ({ ...s, cleaners: [...s.cleaners, { id: nextId(), name: name.trim(), email: (email || "").trim().toLowerCase(), phone: (phone || "").trim(), tipLinks: [], ownerClientId: ownerClientId == null ? null : String(ownerClientId) }] }));
 }
+// Una sola addetta per questo cliente: le pulizie ancora da assegnare (da oggi in poi) vanno a lei
+export function autoAssignSingle(clientId) {
+  const team = cleanersFor(state, clientId);
+  if (team.length !== 1) return 0;
+  const aptIds = new Set(state.apartments.filter((a) => String(a.clientId) === String(clientId)).map((a) => a.id));
+  const today = todayISO();
+  const todo = state.cleanings.filter((c) => aptIds.has(c.apartmentId) && c.status === "da_assegnare" && !c.cleanerId && c.date >= today);
+  todo.forEach((c) => assignCleaner(c.id, team[0].id));
+  return todo.length;
+}
 // L'host toglie una sua addetta (le pulizie già assegnate a lei tornano da assegnare)
 export function removeOwnCleaner(cleanerId) {
   update((s) => ({

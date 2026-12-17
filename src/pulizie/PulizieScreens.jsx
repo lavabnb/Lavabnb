@@ -628,22 +628,26 @@ function NotesBox({ c, from, by, readOnly }) {
   );
 }
 // Pulizie gestite dall'host: le sue addette (si registrano nell'app come "Addetta" con la stessa email)
-function HostCleaners({ client }) {
+function HostCleaners({ client, startOpen = false }) {
   const s = P.usePulizie();
   const mine = s.cleaners.filter((c) => c.ownerClientId != null && String(c.ownerClientId) === String(client.id));
   const [f, setF] = useState({ name: "", email: "", phone: "" });
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(startOpen || mine.length === 0);
   const [err, setErr] = useState("");
   const month = monthOf();
   const add = () => {
-    if (!f.name.trim() || !/.+@.+\..+/.test(f.email)) return setErr("Scrivi nome ed email.");
-    if (s.cleaners.some((c) => c.email === f.email.trim().toLowerCase())) return setErr("Questa email è già registrata come addetta.");
-    P.addCleaner({ ...f, ownerClientId: client.id });
+    if (!f.name.trim()) return setErr("Scrivi il nome.");
+    const email = f.email.trim().toLowerCase();
+    if (email && !/.+@.+\..+/.test(email)) return setErr("L'email non sembra giusta (puoi anche lasciarla vuota).");
+    if (email && s.cleaners.some((c) => c.email === email)) return setErr("Questa email è già registrata come addetta.");
+    P.addCleaner({ ...f, email, ownerClientId: client.id });
+    // se è l'unica addetta, prende tutte le pulizie ancora senza addetta
+    setTimeout(() => P.autoAssignSingle(client.id), 0);
     setF({ name: "", email: "", phone: "" }); setOpen(false); setErr("");
   };
   return (
     <>
-      <p className="text-xs text-gray-500 mb-3">Le tue addette vedono solo le pulizie che assegni loro. Per entrare si registrano nell'app scegliendo "Addetta pulizie" con la stessa email che scrivi qui.</p>
+      <p className="text-xs text-gray-500 mb-3">Basta il nome. Se scrivi anche la sua email, potrà entrare nell'app ("Ti ha invitato…? Attiva il tuo account") e vedere solo le pulizie che le assegni. Con una sola addetta, le pulizie vanno tutte a lei in automatico.</p>
       {mine.length === 0 && <p className="text-sm text-gray-500 py-3 text-center">Nessuna addetta: aggiungi la persona che fa le tue pulizie.</p>}
       {mine.map((cl) => {
         const pay = P.hostPayFor(s, cl.id, month);
@@ -654,7 +658,7 @@ function HostCleaners({ client }) {
               <Avatar name={cl.name} />
               <div className="flex-1 min-w-0">
                 <div className="font-bold text-gray-900">{cl.name}</div>
-                <div className="text-xs text-gray-500 truncate">{cl.email}{cl.phone ? ` · ${cl.phone}` : ""}</div>
+                <div className="text-xs text-gray-500 truncate">{[cl.email, cl.phone].filter(Boolean).join(" · ") || "Senza email: non usa l'app"}</div>
               </div>
               {cl.phone && <a href={`tel:${cl.phone}`} className="w-9 h-9 rounded-full border border-gray-300 flex items-center justify-center" aria-label="Chiama"><Phone size={15} /></a>}
             </div>
@@ -670,8 +674,8 @@ function HostCleaners({ client }) {
       {open ? (
         <div className="border border-gray-300 rounded-2xl p-4 space-y-2">
           <Input placeholder="Nome e cognome" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
-          <Input placeholder="Email (la usa per entrare nell'app)" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
-          <Input placeholder="Telefono" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} />
+          <Input placeholder="Email (facoltativa, per usare l'app)" type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
+          <Input placeholder="Telefono (facoltativo)" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} />
           {err && <p className="text-sm text-rose-600">{err}</p>}
           <div className="flex gap-2">
             <button onClick={() => setOpen(false)} className="flex-1 border border-gray-300 rounded-xl py-2.5 text-sm font-semibold">Annulla</button>
@@ -685,7 +689,7 @@ function HostCleaners({ client }) {
   );
 }
 // Assegnazione della pulizia dall'host (pulizie gestite dall'host)
-function HostAssignBox({ c, apt }) {
+function HostAssignBox({ c, apt, onAddCleaner }) {
   const s = P.usePulizie();
   if (P.modeOf(s, apt.clientId) !== "host" || ["fatta", "annullata", "da_confermare"].includes(c.status)) return null;
   const list = P.cleanersFor(s, apt.clientId);
@@ -693,7 +697,10 @@ function HostAssignBox({ c, apt }) {
     <div className="border border-gray-200 rounded-2xl p-4 mb-3">
       <div className="text-sm font-bold text-gray-900 mb-2">Chi fa questa pulizia</div>
       {list.length === 0 ? (
-        <p className="text-xs text-gray-500">Aggiungi prima la tua addetta nel tab "Addette".</p>
+        <>
+          <p className="text-xs text-gray-500 mb-2">Non hai ancora un'addetta: aggiungila e le pulizie le vengono assegnate.</p>
+          {onAddCleaner && <button onClick={onAddCleaner} className="w-full bg-gray-900 text-white rounded-xl py-2.5 text-sm font-bold flex items-center justify-center gap-2"><Plus size={15} /> Aggiungi la tua addetta</button>}
+        </>
       ) : (
         <select value={c.cleanerId || ""} onChange={(e) => P.assignCleaner(c.id, e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm bg-white">
           <option value="">— Scegli addetta —</option>
@@ -801,7 +808,9 @@ export function KitEditor({ client, catalog }) {
   const cur = P.kitOf(s, client.id);
   const items = kitItemsOf(client, catalog);
   const proposal = P.defaultKit(items);
-  const kit = cur || proposal;
+  // il numero di kit può essere già stato scelto nei Servizi anche senza composizione
+  const configured = cur && Object.keys(cur.comp || {}).length > 0;
+  const kit = configured ? cur : { ...proposal, target: (cur && cur.target) || proposal.target };
   const [adding, setAdding] = useState(null);
   const save = (k) => P.setKitSettings(client.id, k);
   // Capi impostati in passato ma non più nel listino di questo cliente (es. teli massaggio): si tolgono
@@ -836,10 +845,10 @@ export function KitEditor({ client, catalog }) {
   return (
     <div className="space-y-3">
       <p className="text-xs text-gray-600">Un <b>kit</b> è il cambio completo dell'appartamento. Dì cosa serve per ogni letto e per ogni ospite: l'app conta i kit in casa e prepara da sola le consegne.</p>
-      {!cur && (
+      {!configured && (
         <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-900">
           Ho preparato una proposta dal listino del cliente. Controllala e premi conferma.
-          <button onClick={() => save(proposal)} className="w-full mt-2 bg-gray-900 text-white rounded-lg py-2 text-xs font-bold">Conferma il kit</button>
+          <button onClick={() => save(kit)} className="w-full mt-2 bg-gray-900 text-white rounded-lg py-2 text-xs font-bold">Conferma il kit</button>
         </div>
       )}
       <div className="flex items-center justify-between gap-3 border border-gray-200 rounded-xl px-3 py-2">
@@ -882,7 +891,7 @@ export function KitEditor({ client, catalog }) {
           <b>Esempio</b>: appartamento con 1 matrimoniale e 2 singoli, 3 ospiti → {exPieces.map(([n, q]) => `${q} ${n}`).join(", ")}.
         </div>
       )}
-      {cur && <button onClick={() => save(proposal)} className="text-xs font-semibold text-gray-500 underline">Rimetti la proposta automatica</button>}
+      {configured && <button onClick={() => save({ ...proposal, target: kit.target })} className="text-xs font-semibold text-gray-500 underline">Rimetti la proposta automatica</button>}
     </div>
   );
 }
@@ -1475,9 +1484,13 @@ export function PulizieHostScreen({ client }) {
   const mine = s.cleanings.filter((c) => ids.includes(c.apartmentId));
   const cleanerName = (id) => s.cleaners.find((c) => c.id === id)?.name;
   const hostMode = P.modeOf(s, client.id) === "host";
+  // una sola addetta: le pulizie ancora senza addetta vanno a lei
+  const single = hostMode && P.cleanersFor(s, client.id).length === 1;
+  const unassigned = mine.filter((c) => c.status === "da_assegnare" && !c.cleanerId).length;
+  useEffect(() => { if (single && unassigned) P.autoAssignSingle(client.id); }, [single, unassigned, client.id]);
 
   const detail = detailId && s.cleanings.find((c) => c.id === detailId);
-  if (detail) return <CleaningDetail cleaning={detail} hostName={client.name} onBack={() => setDetailId(null)} />;
+  if (detail) return <CleaningDetail cleaning={detail} hostName={client.name} onBack={() => setDetailId(null)} onAddCleaner={() => { setDetailId(null); setTab("addette"); }} />;
   if (aptId) return <ApartmentSettings apt={s.apartments.find((a) => a.id === aptId)} cleaners={s.cleaners} clientName={client.name} onBack={() => setAptId(null)} />;
 
   return (
@@ -1536,7 +1549,7 @@ export function PulizieHostScreen({ client }) {
   );
 }
 
-function CleaningDetail({ cleaning: c, onBack, hostName }) {
+function CleaningDetail({ cleaning: c, onBack, hostName, onAddCleaner }) {
   const s = P.usePulizie();
   const apt = s.apartments.find((a) => a.id === c.apartmentId);
   const cleaner = s.cleaners.find((x) => x.id === c.cleanerId);
@@ -1549,7 +1562,7 @@ function CleaningDetail({ cleaning: c, onBack, hostName }) {
         <div className="flex-1">
           <div className="font-bold text-gray-900">{cleaner ? cleaner.name : "Nessuna addetta"}</div>
           <div className="text-xs text-gray-500">
-            {c.status === "fatta" ? "Pulizia completata" : cleaner ? `Turno ${apt.cleaningFrom}–${apt.cleaningTo}` : "La lavanderia sta assegnando la pulizia"}
+            {c.status === "fatta" ? "Pulizia completata" : cleaner ? `Turno ${apt.cleaningFrom}–${apt.cleaningTo}` : P.modeOf(s, apt.clientId) === "host" ? "Da assegnare: scegli tu chi la fa, qui sotto" : "La lavanderia sta assegnando la pulizia"}
           </div>
         </div>
       </div>
@@ -1558,7 +1571,7 @@ function CleaningDetail({ cleaning: c, onBack, hostName }) {
       <IssuesBox c={c} />
       <ReportBox c={c} apt={apt} forHost />
       <BedsBox c={c} apt={apt} />
-      <HostAssignBox c={c} apt={apt} />
+      <HostAssignBox c={c} apt={apt} onAddCleaner={onAddCleaner} />
       <NotesBox c={c} from="client" by={hostName || "Host"} />
       <KitPanel apt={apt} byName={hostName || "Host"} />
       {(c.helpers || []).length > 0 && (

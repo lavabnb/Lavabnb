@@ -20,7 +20,7 @@ const time5 = (t) => (t ? String(t).slice(0, 5) : t);
 
 // ---------- Da database a app ----------
 const fromDb = {
-  cleaners: (r) => ({ id: r.id, userId: r.user_id, name: r.name, email: r.email, phone: r.phone || "", tipLinks: r.tip_links || [], ownerClientId: r.owner_client_id || null }),
+  cleaners: (r) => ({ id: r.id, userId: r.user_id, name: r.name, email: /@nessuna\.lavabnb$/.test(r.email || "") ? "" : r.email, phone: r.phone || "", tipLinks: r.tip_links || [], ownerClientId: r.owner_client_id || null }),
   apartments: (r) => ({
     id: r.id, clientId: num(r.client_id), name: r.name, address: r.address, icalLinks: r.ical_links || [],
     checkoutTime: time5(r.checkout_time), cleaningFrom: time5(r.cleaning_from), cleaningTo: time5(r.cleaning_to),
@@ -47,7 +47,8 @@ const fromDb = {
 
 // ---------- Da app a database ----------
 const toDb = {
-  cleaners: (c) => ({ id: c.id, name: c.name, email: (c.email || "").trim().toLowerCase(), phone: c.phone || "", tip_links: c.tipLinks || [], ...(schemaV4 ? { owner_client_id: c.ownerClientId || null } : {}) }),
+  // email facoltativa: nel database serve comunque un valore unico, che nell'app non si vede
+  cleaners: (c) => ({ id: c.id, name: c.name, email: (c.email || "").trim().toLowerCase() || `senza-email-${c.id}@nessuna.lavabnb`, phone: c.phone || "", tip_links: c.tipLinks || [], ...(schemaV4 ? { owner_client_id: c.ownerClientId || null } : {}) }),
   apartments: (a) => ({
     id: a.id, client_id: String(a.clientId), name: a.name, address: a.address, ical_links: a.icalLinks,
     checkout_time: a.checkoutTime, cleaning_from: a.cleaningFrom, cleaning_to: a.cleaningTo, kit: a.kit,
